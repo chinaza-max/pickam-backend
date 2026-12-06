@@ -15,9 +15,18 @@ import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
 import { UpdateProfileDto } from './dto/update-profile.dto';
 import { UpdateRiderProfileDto } from './dto/rider-profile.dto';
-import { UserRole, RiderStatus } from 'libs/constants';
+import { UserRole, RiderStatus, SYSTEM_ROLES, RoleInfo, isRoleAdmin } from 'libs/constants';
 import { firstValueFrom } from 'rxjs';
-import { SocialLoginDto, LinkSocialDto, AddPasswordDto, ChangePasswordDto, AdminUpdateUserDto } from 'libs/dto';
+import {
+  SocialLoginDto,
+  LinkSocialDto,
+  AddPasswordDto,
+  ChangePasswordDto,
+  AdminUpdateUserDto,
+  CreateAdminDto,
+  AssignRoleDto,
+  CreateRoleDto,
+} from 'libs/dto';
 import * as crypto from 'crypto';
 import * as bcrypt from 'bcrypt';
 import { PaginationQueryDto, buildPaginatedResponse } from 'libs/common';
@@ -26,6 +35,8 @@ import { SendOtpDto, VerifyOtpDto, ResetPasswordDto } from './dto/otp.dto';
 
 @Injectable()
 export class UserServiceService implements OnModuleInit {
+  private customRoles: Map<string, RoleInfo> = new Map();
+
   constructor(
     private prisma: PrismaService,
     private auth: AuthService,
@@ -208,6 +219,10 @@ export class UserServiceService implements OnModuleInit {
     });
 
     const token = await this.generateToken(user.id, user.email, user.role);
+    const isAdmin = isRoleAdmin(user.role);
+    const expiresIn = isAdmin
+      ? (process.env.JWT_ADMIN_EXPIRATION || '24h')
+      : (process.env.JWT_EXPIRATION || '24h');
 
     return {
       user: {
@@ -220,6 +235,7 @@ export class UserServiceService implements OnModuleInit {
         phoneNumber: user.profile?.phoneNumber,
       },
       token,
+      expiresIn,
     };
   }
 
@@ -342,6 +358,16 @@ export class UserServiceService implements OnModuleInit {
       /* ignore */
     }
 
+    let walletMap = new Map<string, number>();
+    try {
+      const wallets = await this.prisma.wallet.findMany({
+        where: { userId: { in: userIds } },
+      });
+      walletMap = new Map(wallets.map((w) => [w.userId, Number(w.balance)]));
+    } catch {
+      /* ignore */
+    }
+
     const result: any[] = [];
     for (const rp of riderProfiles) {
       const user = userMap.get(rp.userId);
@@ -382,6 +408,7 @@ export class UserServiceService implements OnModuleInit {
         accountStatus: user.status || "ACTIVE",
         rating: 5.0,
         deliveries,
+        walletBalance: walletMap.get(rp.userId) || 0,
         payoutType: (rp.payoutType || "PERCENTAGE").toUpperCase(),
         commissionRate: rp.commissionRate !== null && rp.commissionRate !== undefined ? Number(rp.commissionRate) : 80,
         monthlySalary: rp.monthlySalary !== null && rp.monthlySalary !== undefined ? Number(rp.monthlySalary) : null,
@@ -489,6 +516,17 @@ export class UserServiceService implements OnModuleInit {
       this.prisma.user.count({ where }),
     ]);
 
+    const userIds = users.map((u) => u.id);
+    let walletMap = new Map<string, number>();
+    try {
+      const wallets = await this.prisma.wallet.findMany({
+        where: { userId: { in: userIds } },
+      });
+      walletMap = new Map(wallets.map((w) => [w.userId, Number(w.balance)]));
+    } catch {
+      /* ignore if wallet table not ready */
+    }
+
     const formattedUsers = users.map((u) => ({
       id: u.id,
       email: u.email,
@@ -496,6 +534,7 @@ export class UserServiceService implements OnModuleInit {
       status: u.status,
       isVerified: u.isVerified,
       lastLoginAt: u.lastLoginAt,
+      walletBalance: walletMap.get(u.id) || 0,
       createdAt: u.createdAt,
       updatedAt: u.updatedAt,
       profile: u.profile,
@@ -526,6 +565,16 @@ export class UserServiceService implements OnModuleInit {
         ? await this.prisma.riderProfile.findUnique({ where: { userId: id } })
         : null;
 
+    let walletBalance = 0;
+    try {
+      const dbWallet = await this.prisma.wallet.findUnique({ where: { userId: id } });
+      if (dbWallet) {
+        walletBalance = Number(dbWallet.balance);
+      }
+    } catch {
+      /* ignore */
+    }
+
     return {
       id: user.id,
       email: user.email,
@@ -533,6 +582,7 @@ export class UserServiceService implements OnModuleInit {
       status: user.status,
       isVerified: user.isVerified,
       lastLoginAt: user.lastLoginAt,
+      walletBalance,
       createdAt: user.createdAt,
       updatedAt: user.updatedAt,
       profile: user.profile,
@@ -641,14 +691,54 @@ export class UserServiceService implements OnModuleInit {
 
   async viewUserWallet(userId: string) {
     try {
-      const walletServiceUrl =
-        process.env.WALLET_SERVICE_URL || 'http://localhost:3002';
-      const balanceRes = await firstValueFrom(
-        this.httpService.get(`${walletServiceUrl}/wallets/users/${userId}/balance`),
-      );
+      let balance = 0;
+      let virtualAccount: any = null;
 
+      // 1. Direct DB lookup (fast & reliable)
+      try {
+        const dbWallet = await this.prisma.wallet.findUnique({
+          where: { userId },
+        });
+        if (dbWallet) {
+          balance = Number(dbWallet.balance);
+          const dbVa = await this.prisma.virtualAccount.findUnique({
+            where: { walletId: dbWallet.id },
+          }).catch(() => null);
+          if (dbVa) {
+            virtualAccount = dbVa;
+          }
+        }
+      } catch {
+        /* continue to HTTP lookup */
+      }
+
+      // 2. HTTP lookup from wallet-service (handles dynamic auto-refresh of VA)
+      try {
+        const walletServiceUrl =
+          process.env.WALLET_SERVICE_URL || 'http://localhost:3002';
+        const balanceRes = await firstValueFrom(
+          this.httpService.get(`${walletServiceUrl}/wallets/users/${userId}/balance`),
+        );
+        const data =
+          balanceRes.data?.data && typeof balanceRes.data.data === 'object'
+            ? balanceRes.data.data
+            : balanceRes.data || {};
+
+        if (data.balance !== undefined && data.balance !== null) {
+          balance = Number(data.balance);
+        }
+        if (data.virtualAccount) {
+          virtualAccount = data.virtualAccount;
+        }
+      } catch {
+        /* DB value will be used if HTTP is unavailable */
+      }
+
+      // 3. Transactions lookup
       let transactions: any[] = [];
       try {
+        const walletServiceUrl =
+          process.env.WALLET_SERVICE_URL || 'http://localhost:3002';
         const txRes = await firstValueFrom(
           this.httpService.get(`${walletServiceUrl}/wallets/transactions`, {
             params: { userId, limit: 50 },
@@ -660,11 +750,35 @@ export class UserServiceService implements OnModuleInit {
           ? txRes.data.data.transactions
           : [];
       } catch (txErr) {
-        // Continue without transactions if call fails
+        // Fallback to DB transactions
+        try {
+          const dbWallet = await this.prisma.wallet.findUnique({ where: { userId } });
+          if (dbWallet) {
+            const dbTxs = await this.prisma.transaction.findMany({
+              where: { walletId: dbWallet.id },
+              take: 50,
+              orderBy: { createdAt: 'desc' },
+            });
+            transactions = dbTxs.map((t) => ({
+              id: t.id,
+              amount: Number(t.amount),
+              type: t.type,
+              status: t.status,
+              reference: t.reference,
+              description: t.description,
+              createdAt: t.createdAt,
+            }));
+          }
+        } catch {
+          /* ignore */
+        }
       }
 
       return {
-        ...(balanceRes.data?.data || {}),
+        userId,
+        balance,
+        currency: 'NGN',
+        virtualAccount,
         transactions,
       };
     } catch (err) {
@@ -879,7 +993,7 @@ export class UserServiceService implements OnModuleInit {
     }
 
     if (user.password) {
-      throw new ConflictException('Password has already been set for this account. Use change-password instead.');
+      throw new ConflictException('A password has already been set for this account. Please change your password instead.');
     }
 
     const hashedPassword = await this.auth.hashPassword(dto.password);
@@ -902,7 +1016,7 @@ export class UserServiceService implements OnModuleInit {
     }
 
     if (!user.password) {
-      throw new BadRequestException('No password set for this account. Please use add-password instead.');
+      throw new BadRequestException('No password has been set for this account yet. Please set a password first.');
     }
 
     const isMatch = await this.auth.comparePassword(dto.oldPassword, user.password);
@@ -926,7 +1040,7 @@ export class UserServiceService implements OnModuleInit {
       where: { userId },
     });
     if (!rider) {
-      throw new NotFoundException(`Rider profile for user ${userId} not found`);
+      throw new NotFoundException('Rider profile not found');
     }
 
     // Assign to zones inside a transaction
@@ -955,7 +1069,7 @@ export class UserServiceService implements OnModuleInit {
       where: { userId },
     });
     if (!rider) {
-      throw new NotFoundException(`Rider profile for user ${userId} not found`);
+      throw new NotFoundException('Rider profile not found');
     }
 
     const riderZones = await this.prisma.riderZone.findMany({
@@ -972,6 +1086,106 @@ export class UserServiceService implements OnModuleInit {
     });
 
     return zones;
+  }
+
+  async addRidersToZone(zoneId: string, riderIds: string[]) {
+    const zone = await this.prisma.zone.findUnique({
+      where: { id: zoneId },
+    });
+    if (!zone) {
+      throw new NotFoundException('Zone not found');
+    }
+
+    if (!riderIds || riderIds.length === 0) {
+      return { success: true, message: 'No riders provided', count: 0 };
+    }
+
+    const profiles = await this.prisma.riderProfile.findMany({
+      where: { userId: { in: riderIds } },
+      select: { userId: true },
+    });
+    const validIds = profiles.map((p) => p.userId);
+
+    if (validIds.length === 0) {
+      throw new NotFoundException('None of the specified riders were found');
+    }
+
+    await this.prisma.riderZone.createMany({
+      data: validIds.map((riderId) => ({
+        riderId,
+        zoneId,
+      })),
+      skipDuplicates: true,
+    });
+
+    return {
+      success: true,
+      message: `Successfully assigned ${validIds.length} rider(s) to ${zone.name}`,
+      count: validIds.length,
+    };
+  }
+
+  async getRidersInZone(zoneId: string) {
+    const zone = await this.prisma.zone.findUnique({
+      where: { id: zoneId },
+    });
+    if (!zone) {
+      throw new NotFoundException('Zone not found');
+    }
+
+    const assignments = await this.prisma.riderZone.findMany({
+      where: { zoneId },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    const riderIds = assignments.map((a) => a.riderId);
+    if (riderIds.length === 0) {
+      return [];
+    }
+
+    const [users, riderProfiles] = await Promise.all([
+      this.prisma.user.findMany({
+        where: { id: { in: riderIds }, deletedAt: null },
+        include: { profile: true },
+      }),
+      this.prisma.riderProfile.findMany({
+        where: { userId: { in: riderIds } },
+      }),
+    ]);
+
+    const userMap = new Map(users.map((u) => [u.id, u]));
+    const profileMap = new Map(riderProfiles.map((rp) => [rp.userId, rp]));
+
+    return assignments
+      .map((a) => {
+        const u = userMap.get(a.riderId);
+        const rp = profileMap.get(a.riderId);
+        if (!u) return null;
+        const p = u.profile;
+        const fullName = `${p?.firstName || ''} ${p?.lastName || ''}`.trim();
+        return {
+          id: u.id,
+          name: fullName || u.email,
+          email: u.email,
+          phoneNumber: p?.phoneNumber || '',
+          avatarUrl: p?.avatarUrl || null,
+          status: rp?.status || 'OFFLINE',
+          vehicleType: rp?.vehicleType || 'BIKE',
+          vehiclePlate: rp?.vehiclePlate || '',
+          assignedAt: a.createdAt,
+        };
+      })
+      .filter(Boolean);
+  }
+
+  async removeRiderFromZone(zoneId: string, riderId: string) {
+    const deleted = await this.prisma.riderZone.deleteMany({
+      where: { zoneId, riderId },
+    });
+    if (deleted.count === 0) {
+      throw new NotFoundException('Rider is not assigned to this zone');
+    }
+    return { success: true, message: 'Rider removed from zone successfully' };
   }
 
   async sendOtp(dto: SendOtpDto): Promise<{ message: string }> {
@@ -1138,6 +1352,261 @@ export class UserServiceService implements OnModuleInit {
 
   private async generateToken(userId: string, email: string, role: string) {
     const payload = { sub: userId, email, role };
-    return this.jwtService.signAsync(payload);
+    const isAdmin = isRoleAdmin(role);
+    const expiresIn: any = isAdmin
+      ? (process.env.JWT_ADMIN_EXPIRATION || '24h')
+      : (process.env.JWT_EXPIRATION || '24h');
+    return this.jwtService.signAsync(payload, { expiresIn });
+  }
+
+  // ==========================================
+  // ROLE MANAGEMENT METHODS
+  // ==========================================
+  listRoles(): RoleInfo[] {
+    return [...SYSTEM_ROLES, ...Array.from(this.customRoles.values())];
+  }
+
+  getRole(name: string): RoleInfo {
+    const upper = name.toUpperCase().trim();
+    const role = this.listRoles().find((r) => r.name === upper);
+    if (!role) {
+      throw new NotFoundException(`Role '${name}' not found`);
+    }
+    return role;
+  }
+
+  createRole(dto: CreateRoleDto): RoleInfo {
+    const normalizedName = dto.name.toUpperCase().trim().replace(/[\s-]+/g, '_');
+    const existing = this.listRoles().find((r) => r.name === normalizedName);
+    if (existing) {
+      throw new ConflictException(`Role with name '${normalizedName}' already exists`);
+    }
+
+    const newRole: RoleInfo = {
+      name: normalizedName,
+      displayName: dto.displayName.trim(),
+      description: dto.description || '',
+      privileges: dto.privileges || [],
+      isSystemRole: false,
+      createdAt: new Date().toISOString(),
+    };
+
+    this.customRoles.set(normalizedName, newRole);
+    return newRole;
+  }
+
+  // ==========================================
+  // ADMIN MANAGEMENT METHODS
+  // ==========================================
+  async createAdmin(dto: CreateAdminDto) {
+    const cleanEmail = dto.email.trim().toLowerCase();
+    const existing = await this.prisma.user.findFirst({
+      where: { email: cleanEmail },
+    });
+
+    if (existing) {
+      throw new ConflictException('An account with this email address already exists');
+    }
+
+    const requestedRole = (dto.role || 'ADMIN').toUpperCase().trim();
+    const availableRoles = this.listRoles();
+    const roleExists = availableRoles.some((r) => r.name === requestedRole);
+    if (!roleExists) {
+      throw new BadRequestException(
+        `Invalid role '${requestedRole}'. Available roles: ${availableRoles.map((r) => r.name).join(', ')}`,
+      );
+    }
+
+    const hashedPassword = await this.auth.hashPassword(dto.password);
+
+    const user = await this.prisma.$transaction(async (tx) => {
+      const newUser = await tx.user.create({
+        data: {
+          email: cleanEmail,
+          password: hashedPassword,
+          role: requestedRole,
+          status: 'ACTIVE',
+          isVerified: true,
+          profile: {
+            create: {
+              firstName: dto.firstName.trim(),
+              lastName: dto.lastName.trim(),
+              phoneNumber: dto.phoneNumber.trim(),
+            },
+          },
+        },
+        include: {
+          profile: true,
+        },
+      });
+
+      return newUser;
+    });
+
+    return {
+      message: 'Admin account created successfully',
+      admin: {
+        id: user.id,
+        email: user.email,
+        role: user.role,
+        status: user.status,
+        isVerified: user.isVerified,
+        createdAt: user.createdAt,
+        profile: user.profile,
+      },
+    };
+  }
+
+  async listAdmins(query: PaginationQueryDto) {
+    const page = Number(query.page) || 1;
+    const limit = Number(query.limit) || 20;
+    const skip = (page - 1) * limit;
+
+    const allRoles = this.listRoles();
+    const adminRoleNames = allRoles
+      .filter((r) => isRoleAdmin(r.name))
+      .map((r) => r.name);
+
+    const where: any = {
+      deletedAt: null,
+      OR: [
+        { role: { in: adminRoleNames } },
+        { role: { contains: 'ADMIN', mode: 'insensitive' } },
+      ],
+    };
+
+    if (query.role) {
+      where.role = query.role.toUpperCase().trim();
+      delete where.OR;
+    }
+
+    if (query.status) {
+      where.status = query.status.toUpperCase().trim();
+    }
+
+    if (query.search) {
+      const search = query.search.trim();
+      const searchFilter = [
+        { id: { contains: search, mode: 'insensitive' } },
+        { email: { contains: search, mode: 'insensitive' } },
+        {
+          profile: {
+            OR: [
+              { firstName: { contains: search, mode: 'insensitive' } },
+              { lastName: { contains: search, mode: 'insensitive' } },
+              { phoneNumber: { contains: search, mode: 'insensitive' } },
+            ],
+          },
+        },
+      ];
+      if (where.OR) {
+        where.AND = [{ OR: where.OR }, { OR: searchFilter }];
+        delete where.OR;
+      } else {
+        where.OR = searchFilter;
+      }
+    }
+
+    const [admins, total] = await Promise.all([
+      this.prisma.user.findMany({
+        where,
+        skip,
+        take: limit,
+        orderBy: { createdAt: query.order || 'desc' },
+        include: { profile: true },
+      }),
+      this.prisma.user.count({ where }),
+    ]);
+
+    const sanitized = admins.map((u) => ({
+      id: u.id,
+      email: u.email,
+      role: u.role,
+      status: u.status,
+      isVerified: u.isVerified,
+      lastLoginAt: u.lastLoginAt,
+      createdAt: u.createdAt,
+      profile: u.profile,
+    }));
+
+    return buildPaginatedResponse(sanitized, total, page, limit);
+  }
+
+  async getAdminById(id: string) {
+    const user = await this.prisma.user.findFirst({
+      where: { id, deletedAt: null },
+      include: { profile: true },
+    });
+
+    if (!user) {
+      throw new NotFoundException('Administrator account not found');
+    }
+
+    return {
+      id: user.id,
+      email: user.email,
+      role: user.role,
+      status: user.status,
+      isVerified: user.isVerified,
+      lastLoginAt: user.lastLoginAt,
+      createdAt: user.createdAt,
+      updatedAt: user.updatedAt,
+      profile: user.profile,
+    };
+  }
+
+  async assignRole(id: string, dto: AssignRoleDto) {
+    const user = await this.prisma.user.findFirst({
+      where: { id, deletedAt: null },
+      include: { profile: true },
+    });
+
+    if (!user) {
+      throw new NotFoundException('User account not found');
+    }
+
+    const requestedRole = dto.role.toUpperCase().trim();
+    const availableRoles = this.listRoles();
+    const roleExists = availableRoles.some((r) => r.name === requestedRole);
+    if (!roleExists) {
+      throw new BadRequestException(
+        `Invalid role '${requestedRole}'. Available roles are: ${availableRoles.map((r) => r.displayName || r.name).join(', ')}`,
+      );
+    }
+
+    const updated = await this.prisma.user.update({
+      where: { id },
+      data: { role: requestedRole },
+      include: { profile: true },
+    });
+
+    return {
+      message: `Role successfully updated to ${requestedRole}`,
+      user: {
+        id: updated.id,
+        email: updated.email,
+        role: updated.role,
+        status: updated.status,
+        isVerified: updated.isVerified,
+        profile: updated.profile,
+      },
+    };
+  }
+
+  async deleteAdmin(id: string) {
+    const user = await this.prisma.user.findFirst({
+      where: { id, deletedAt: null },
+    });
+
+    if (!user) {
+      throw new NotFoundException('Administrator account not found');
+    }
+
+    await this.prisma.user.update({
+      where: { id },
+      data: { deletedAt: new Date(), status: 'SUSPENDED' },
+    });
+
+    return { message: 'Admin account deleted successfully', id };
   }
 }

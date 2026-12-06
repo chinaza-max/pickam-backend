@@ -32,9 +32,10 @@ export class RolesGuard implements CanActivate {
     }
 
     const adminRoles = ['ADMIN', 'SUPER_ADMIN', 'OPERATIONS_ADMIN', 'FINANCE_ADMIN', 'SUPPORT_ADMIN'];
+    const isAdmin = adminRoles.includes(user.role) || user.role.endsWith('_ADMIN') || user.role.includes('ADMIN');
     const hasRole =
       requiredRoles.includes(user.role) ||
-      (requiredRoles.includes('ADMIN') && adminRoles.includes(user.role));
+      (requiredRoles.includes('ADMIN') && isAdmin);
     if (!hasRole) {
       throw new ForbiddenException(
         `Required role [${requiredRoles.join(', ')}] not matched. Current: ${user.role}`,

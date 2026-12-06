@@ -267,5 +267,26 @@ export class AdminServiceController {
   async deleteDropOffPartner(@Param('id') id: string) {
     return this.adminService.deleteDropOffPartner(id);
   }
+
+  // ==========================================
+  // ROLES ENDPOINTS
+  // ==========================================
+  @Get('roles')
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'List all available system roles and privileges (Admin only)' })
+  async listRoles() {
+    return this.adminService.listRoles();
+  }
+
+  @Get('roles/:name')
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Get details of a specific role by name (Admin only)' })
+  async getRole(@Param('name') name: string) {
+    return this.adminService.getRole(name);
+  }
 }
 

@@ -2,7 +2,7 @@ import {
   Controller,
   Post,
   Get,
-  Put,
+  Delete,
   Patch,
   Body,
   Query,
@@ -17,10 +17,15 @@ import {
   ApiTags,
   ApiOperation,
   ApiBearerAuth,
-  ApiBody,
   ApiParam,
 } from '@nestjs/swagger';
 import { PaginationQueryDto } from 'libs/common';
+import {
+  SendNotificationDto,
+  BroadcastNotificationDto,
+  RegisterFcmTokenDto,
+  SendEmailNotificationDto,
+} from 'libs/dto';
 
 @ApiTags('Notifications')
 @Controller('notifications')
@@ -28,115 +33,129 @@ export class NotificationServiceController {
   constructor(private readonly notificationService: NotificationService) {}
 
   // ─────────────────────────────────────────────────────────────
-  // INTERNAL — called by other microservices (no auth required)
+  // DISPATCH NOTIFICATIONS
   // ─────────────────────────────────────────────────────────────
 
   @Public()
   @Post()
-  @ApiOperation({ summary: 'Internal: Dispatch a notification to a user (persists + FCM push)' })
-  @ApiBody({
-    schema: {
-      type: 'object',
-      required: ['userId', 'title', 'message', 'type'],
-      properties: {
-        userId: { type: 'string' },
-        title: { type: 'string' },
-        message: { type: 'string' },
-        type: { type: 'string', example: 'ORDER_ASSIGNED' },
-        data: { type: 'object', additionalProperties: { type: 'string' } },
-      },
-    },
-  })
-  async sendNotification(
-    @Body('userId') userId: string,
-    @Body('title') title: string,
-    @Body('message') message: string,
-    @Body('type') type: string,
-    @Body('data') data?: Record<string, string>,
-  ) {
-    if (!userId || !title || !message || !type) {
-      throw new BadRequestException('userId, title, message, and type are required');
+  @ApiOperation({ summary: 'Dispatch a notification to a specific user (persists + FCM push + optional email)' })
+  async sendNotification(@Body() dto: SendNotificationDto) {
+    if (!dto.userId || !dto.title || !dto.message) {
+      throw new BadRequestException('userId, title, and message are required');
     }
-    return this.notificationService.sendNotification(userId, title, message, type, data);
+    return this.notificationService.sendNotification(
+      dto.userId,
+      dto.title,
+      dto.message,
+      dto.type || 'GENERAL',
+      dto.data,
+    );
   }
 
   @Public()
   @Post('broadcast')
-  @ApiOperation({ summary: 'Internal/Admin: Broadcast a push to all riders, customers, or all via FCM topic' })
-  @ApiBody({
-    schema: {
-      type: 'object',
-      required: ['topic', 'title', 'message', 'type'],
-      properties: {
-        topic: { type: 'string', enum: ['riders', 'customers', 'all'] },
-        title: { type: 'string' },
-        message: { type: 'string' },
-        type: { type: 'string', example: 'BROADCAST' },
-      },
-    },
-  })
-  async broadcast(
-    @Body('topic') topic: 'riders' | 'customers' | 'all',
-    @Body('title') title: string,
-    @Body('message') message: string,
-    @Body('type') type: string,
-    @Body('data') data?: Record<string, string>,
-  ) {
-    if (!topic || !title || !message || !type) {
-      throw new BadRequestException('topic, title, message, and type are required');
+  @ApiOperation({ summary: 'Broadcast a notification to a topic (riders, customers, or all)' })
+  async broadcast(@Body() dto: BroadcastNotificationDto) {
+    if (!dto.topic || !dto.title || !dto.message) {
+      throw new BadRequestException('topic, title, and message are required');
     }
-    return this.notificationService.broadcastToTopic(topic, title, message, type, data);
+    return this.notificationService.broadcastToTopic(
+      dto.topic,
+      dto.title,
+      dto.message,
+      dto.type || 'BROADCAST',
+      dto.data,
+    );
+  }
+
+  @Public()
+  @Post('email')
+  @ApiOperation({ summary: 'Dispatch a transactional email notification directly' })
+  async sendEmail(@Body() dto: SendEmailNotificationDto) {
+    if (!dto.to || !dto.subject || !dto.message) {
+      throw new BadRequestException('to, subject, and message are required');
+    }
+    return this.notificationService.sendEmailNotification(
+      dto.to,
+      dto.subject,
+      dto.message,
+      dto.html,
+    );
   }
 
   // ─────────────────────────────────────────────────────────────
-  // FCM TOKEN — called by mobile/web apps after login
+  // FCM DEVICE TOKEN REGISTRATION
   // ─────────────────────────────────────────────────────────────
 
   @Post('fcm-token')
   @UseGuards(AuthGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Register or refresh FCM device token for push notifications' })
-  @ApiBody({
-    schema: {
-      type: 'object',
-      required: ['fcmToken'],
-      properties: {
-        fcmToken: { type: 'string', description: 'Firebase Cloud Messaging device token' },
-      },
-    },
-  })
   async registerFcmToken(
     @CurrentUser() user: any,
-    @Body('fcmToken') fcmToken: string,
+    @Body() dto: RegisterFcmTokenDto,
   ) {
-    if (!fcmToken) {
+    if (!dto?.fcmToken) {
       throw new BadRequestException('fcmToken is required');
     }
-    return this.notificationService.registerFcmToken(user.sub || user.id, fcmToken, user.role);
+    return this.notificationService.registerFcmToken(
+      user.sub || user.id,
+      dto.fcmToken,
+      user.role,
+    );
+  }
+
+  @Delete('fcm-token')
+  @UseGuards(AuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Unregister / clear FCM device token on user logout' })
+  async removeFcmToken(@CurrentUser() user: any) {
+    return this.notificationService.removeFcmToken(user.sub || user.id);
   }
 
   // ─────────────────────────────────────────────────────────────
-  // USER-FACING (authenticated)
+  // USER-FACING NOTIFICATION MANAGEMENT
   // ─────────────────────────────────────────────────────────────
 
   @Get('me')
   @UseGuards(AuthGuard)
   @ApiBearerAuth()
-  @ApiOperation({ summary: "Retrieve the current user's paginated notification history" })
+  @ApiOperation({ summary: "Retrieve the current user's paginated notification history (including broadcasts)" })
   async getMyNotifications(
     @CurrentUser() user: any,
     @Query() query: PaginationQueryDto,
   ) {
-    return this.notificationService.getNotificationHistory(user.sub || user.id, query);
+    return this.notificationService.getNotificationHistory(
+      user.sub || user.id,
+      query,
+      user.role,
+    );
   }
 
   @Get('me/unread-count')
   @UseGuards(AuthGuard)
   @ApiBearerAuth()
-  @ApiOperation({ summary: "Get count of unread notifications for the current user" })
+  @ApiOperation({ summary: 'Get count of unread notifications for the current user' })
   async getUnreadCount(@CurrentUser() user: any) {
     const count = await this.notificationService.getUnreadCount(user.sub || user.id);
     return { unreadCount: count };
+  }
+
+  @Patch('me/read-all')
+  @UseGuards(AuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Mark all notifications as read for the current user' })
+  async markAllAsRead(@CurrentUser() user: any) {
+    return this.notificationService.markAllAsRead(user.sub || user.id);
+  }
+
+  @Get(':id')
+  @UseGuards(AuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Retrieve a single notification by ID' })
+  @ApiParam({ name: 'id', type: 'string' })
+  async getNotificationById(@Param('id') id: string, @CurrentUser() user: any) {
+    return this.notificationService.getNotificationById(id, user.sub || user.id);
   }
 
   @Patch(':id/read')
@@ -148,21 +167,23 @@ export class NotificationServiceController {
     return this.notificationService.markAsRead(id, user.sub || user.id);
   }
 
-  @Patch('me/read-all')
+  @Delete(':id')
   @UseGuards(AuthGuard)
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Mark all notifications as read for the current user' })
-  async markAllAsRead(@CurrentUser() user: any) {
-    return this.notificationService.markAllAsRead(user.sub || user.id);
+  @ApiOperation({ summary: 'Delete a single notification from history' })
+  @ApiParam({ name: 'id', type: 'string' })
+  async deleteNotification(@Param('id') id: string, @CurrentUser() user: any) {
+    const callerId = user?.role === 'ADMIN' ? 'ALL' : (user.sub || user.id);
+    return this.notificationService.deleteNotification(id, callerId);
   }
 
   // ─────────────────────────────────────────────────────────────
-  // ADMIN
+  // ADMIN NOTIFICATION LOG
   // ─────────────────────────────────────────────────────────────
 
   @Get()
   @Public()
-  @ApiOperation({ summary: 'Internal/Admin: List all notifications (paginated)' })
+  @ApiOperation({ summary: 'Internal/Admin: List all notifications system-wide (paginated & filterable)' })
   async getAllNotifications(@Query() query: PaginationQueryDto & { userId?: string }) {
     const targetUserId = query.userId || 'ALL';
     return this.notificationService.getNotificationHistory(targetUserId, query);

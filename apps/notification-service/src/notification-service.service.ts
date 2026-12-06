@@ -2,6 +2,7 @@ import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { PrismaService } from 'libs/prisma';
 import { PaginationQueryDto, buildPaginatedResponse } from 'libs/common';
 import { FirebaseService } from './firebase.service';
+import { EmailService } from './email.service';
 
 @Injectable()
 export class NotificationService {
@@ -10,6 +11,7 @@ export class NotificationService {
   constructor(
     private prisma: PrismaService,
     private firebase: FirebaseService,
+    private emailService: EmailService,
   ) {}
 
   // ─────────────────────────────────────────────────────────────
@@ -19,28 +21,60 @@ export class NotificationService {
   /**
    * Called when a user logs in / the app starts up.
    * Saves the FCM device token so we know where to push.
+   * Updates BOTH Profile and RiderProfile to prevent out-of-sync queries.
    */
   async registerFcmToken(userId: string, fcmToken: string, role: string) {
     if (!fcmToken) return { ok: true };
 
-    if (role === 'RIDER') {
-      await this.prisma.riderProfile.updateMany({
-        where: { userId },
-        data: { fcmToken },
-      });
-    } else {
-      await this.prisma.profile.updateMany({
-        where: { userId },
-        data: { fcmToken },
-      });
-    }
+    const token = fcmToken.trim();
 
-    // Optionally subscribe to a topic for broadcast pushes
-    const topic = role === 'RIDER' ? 'riders' : 'customers';
-    await this.firebase.subscribeToTopic(fcmToken, topic);
+    // Update both profile and riderProfile for seamless lookups
+    await Promise.all([
+      this.prisma.profile
+        .updateMany({
+          where: { userId },
+          data: { fcmToken: token },
+        })
+        .catch((e) => this.logger.warn(`Failed to update profile fcmToken: ${e.message}`)),
+      this.prisma.riderProfile
+        .updateMany({
+          where: { userId },
+          data: { fcmToken: token },
+        })
+        .catch((e) => this.logger.warn(`Failed to update riderProfile fcmToken: ${e.message}`)),
+    ]);
 
-    this.logger.log(`FCM token registered for user ${userId} (${role})`);
-    return { ok: true };
+    // Subscribe to both specific role topic AND general "all" broadcast topic
+    const roleTopic = role === 'RIDER' ? 'riders' : 'customers';
+    await Promise.all([
+      this.firebase.subscribeToTopic(token, roleTopic),
+      this.firebase.subscribeToTopic(token, 'all'),
+    ]);
+
+    this.logger.log(`FCM token registered for user ${userId} (role: ${role || 'CUSTOMER'})`);
+    return { ok: true, message: 'FCM token registered successfully' };
+  }
+
+  /**
+   * Remove/clear FCM token when a user logs out.
+   */
+  async removeFcmToken(userId: string) {
+    await Promise.all([
+      this.prisma.profile
+        .updateMany({
+          where: { userId },
+          data: { fcmToken: null },
+        })
+        .catch(() => {}),
+      this.prisma.riderProfile
+        .updateMany({
+          where: { userId },
+          data: { fcmToken: null },
+        })
+        .catch(() => {}),
+    ]);
+    this.logger.log(`FCM token cleared for user ${userId}`);
+    return { ok: true, message: 'FCM token cleared successfully' };
   }
 
   /**
@@ -53,14 +87,20 @@ export class NotificationService {
       where: { userId },
       select: { fcmToken: true },
     });
-    if (profile?.fcmToken) return profile.fcmToken;
+    if (profile?.fcmToken && profile.fcmToken.trim().length > 0) {
+      return profile.fcmToken.trim();
+    }
 
     // Try RiderProfile
     const riderProfile = await this.prisma.riderProfile.findUnique({
       where: { userId },
       select: { fcmToken: true },
     });
-    return riderProfile?.fcmToken || null;
+    if (riderProfile?.fcmToken && riderProfile.fcmToken.trim().length > 0) {
+      return riderProfile.fcmToken.trim();
+    }
+
+    return null;
   }
 
   // ─────────────────────────────────────────────────────────────
@@ -68,18 +108,19 @@ export class NotificationService {
   // ─────────────────────────────────────────────────────────────
 
   /**
-   * Core method: persists the notification to DB and sends a Firebase push.
-   * Called by other microservices via the internal POST /notifications endpoint.
+   * Core method: persists the notification to DB, sends Firebase push,
+   * and dispatches email if requested.
    */
   async sendNotification(
     userId: string,
     title: string,
     message: string,
-    type: string,
+    type: string = 'GENERAL',
     data?: Record<string, string>,
   ) {
+    const notifType = type || 'GENERAL';
     this.logger.log(
-      `Dispatching Notification [${type}] to user ${userId} → "${title}"`,
+      `Dispatching Notification [${notifType}] to user ${userId} → "${title}"`,
     );
 
     // 1. Persist to DB
@@ -88,7 +129,7 @@ export class NotificationService {
         userId,
         title,
         message,
-        type,
+        type: notifType,
         status: 'SENT',
       },
     });
@@ -99,7 +140,7 @@ export class NotificationService {
       if (fcmToken) {
         const pushData: Record<string, string> = {
           notificationId: notification.id,
-          type,
+          type: notifType,
           ...(data || {}),
         };
         const sent = await this.firebase.sendToToken(fcmToken, title, message, pushData);
@@ -119,33 +160,64 @@ export class NotificationService {
       this.logger.warn(`FCM push attempt failed for ${userId}: ${err.message}`);
     }
 
+    // 3. Email dispatch if type is EMAIL or requested via data.sendEmail
+    if (notifType === 'EMAIL' || data?.sendEmail === 'true') {
+      try {
+        let recipientEmail = data?.email || data?.to;
+        if (!recipientEmail) {
+          const userRecord = await this.prisma.user.findUnique({
+            where: { id: userId },
+            select: { email: true },
+          });
+          recipientEmail = userRecord?.email;
+        }
+        if (recipientEmail) {
+          await this.emailService.sendEmail(recipientEmail, title, message);
+        }
+      } catch (err: any) {
+        this.logger.warn(`Email notification dispatch failed for ${userId}: ${err.message}`);
+      }
+    }
+
     return notification;
   }
 
   /**
-   * Broadcast a notification to ALL riders or ALL customers via FCM topic.
-   * Also writes one notification record per user (if userIds list provided),
-   * or a single "broadcast" record (if no list given).
+   * Direct email dispatch.
+   */
+  async sendEmailNotification(to: string, subject: string, message: string, html?: string) {
+    const success = await this.emailService.sendEmail(to, subject, message, html);
+    return {
+      success,
+      to,
+      subject,
+      message: success ? 'Email dispatched successfully' : 'Failed to dispatch email',
+    };
+  }
+
+  /**
+   * Broadcast a notification to ALL riders, ALL customers, or ALL users via FCM topic.
    */
   async broadcastToTopic(
     topic: 'riders' | 'customers' | 'all',
     title: string,
     message: string,
-    type: string,
+    type: string = 'BROADCAST',
     data?: Record<string, string>,
   ) {
+    const notifType = type || 'BROADCAST';
     await this.firebase.sendToTopic(topic, title, message, {
-      type,
+      type: notifType,
       ...(data || {}),
     });
 
-    // Persist one broadcast record
+    // Persist broadcast record in notification history
     return this.prisma.notification.create({
       data: {
         userId: `BROADCAST:${topic}`,
         title,
         message,
-        type,
+        type: notifType,
         status: 'SENT',
       },
     });
@@ -155,15 +227,28 @@ export class NotificationService {
   // QUERY / READ
   // ─────────────────────────────────────────────────────────────
 
-  async getNotificationHistory(userId: string, query: PaginationQueryDto) {
+  async getNotificationHistory(
+    userId: string,
+    query: PaginationQueryDto & { userId?: string },
+    userRole?: string,
+  ) {
     const page = Number(query.page) || 1;
     const limit = Number(query.limit) || 20;
     const skip = (page - 1) * limit;
 
     const where: any = {};
     if (userId !== 'ALL') {
-      where.userId = userId;
+      const broadcastTargets = ['BROADCAST:all'];
+      if (userRole === 'RIDER') {
+        broadcastTargets.push('BROADCAST:riders');
+      } else {
+        broadcastTargets.push('BROADCAST:customers');
+      }
+      where.OR = [{ userId }, { userId: { in: broadcastTargets } }];
+    } else if (query.userId) {
+      where.userId = query.userId;
     }
+
     if (query.type) {
       where.type = query.type.toUpperCase();
     }
@@ -184,14 +269,97 @@ export class NotificationService {
       this.prisma.notification.count({ where }),
     ]);
 
-    return buildPaginatedResponse(notifications, total, page, limit);
+    // Enrich notifications with user names and emails
+    const directUserIds = Array.from(
+      new Set(
+        notifications
+          .map((n) => n.userId)
+          .filter((uid) => uid && !uid.startsWith('BROADCAST:')),
+      ),
+    );
+
+    const userMap = new Map<string, { name: string; email: string }>();
+    if (directUserIds.length > 0) {
+      try {
+        const [users, profiles] = await Promise.all([
+          this.prisma.user.findMany({
+            where: { id: { in: directUserIds } },
+            select: { id: true, email: true },
+          }),
+          this.prisma.profile.findMany({
+            where: { userId: { in: directUserIds } },
+            select: { userId: true, firstName: true, lastName: true },
+          }),
+        ]);
+        const emailMap = new Map(users.map((u) => [u.id, u.email]));
+        for (const p of profiles) {
+          const fullName = `${p.firstName || ''} ${p.lastName || ''}`.trim();
+          userMap.set(p.userId, {
+            name: fullName || emailMap.get(p.userId) || 'User',
+            email: emailMap.get(p.userId) || '',
+          });
+        }
+        for (const u of users) {
+          if (!userMap.has(u.id)) {
+            userMap.set(u.id, { name: u.email, email: u.email });
+          }
+        }
+      } catch (err: any) {
+        this.logger.warn(`Could not enrich notification users: ${err.message}`);
+      }
+    }
+
+    const formattedNotifications = notifications.map((n) => {
+      let userName = 'User';
+      let userEmail = '';
+      if (n.userId.startsWith('BROADCAST:')) {
+        const topic = n.userId.replace('BROADCAST:', '');
+        userName = `Broadcast (${topic.toUpperCase()})`;
+      } else {
+        const u = userMap.get(n.userId);
+        if (u) {
+          userName = u.name;
+          userEmail = u.email;
+        }
+      }
+      return {
+        ...n,
+        userName,
+        userEmail,
+      };
+    });
+
+    return buildPaginatedResponse(formattedNotifications, total, page, limit);
+  }
+
+  async getNotificationById(notificationId: string, userId: string) {
+    const notification = await this.prisma.notification.findUnique({
+      where: { id: notificationId },
+    });
+    if (!notification) {
+      throw new NotFoundException('Notification not found');
+    }
+    if (
+      userId !== 'ALL' &&
+      notification.userId !== userId &&
+      !notification.userId.startsWith('BROADCAST:')
+    ) {
+      throw new NotFoundException('Notification not found');
+    }
+    return notification;
   }
 
   async markAsRead(notificationId: string, userId: string) {
     const notification = await this.prisma.notification.findUnique({
       where: { id: notificationId },
     });
-    if (!notification || notification.userId !== userId) {
+    if (!notification) {
+      throw new NotFoundException('Notification not found');
+    }
+    if (
+      notification.userId !== userId &&
+      !notification.userId.startsWith('BROADCAST:')
+    ) {
       throw new NotFoundException('Notification not found');
     }
     return this.prisma.notification.update({
@@ -205,6 +373,26 @@ export class NotificationService {
       where: { userId, status: 'SENT' },
       data: { status: 'READ' },
     });
+  }
+
+  async deleteNotification(notificationId: string, userId: string) {
+    const notification = await this.prisma.notification.findUnique({
+      where: { id: notificationId },
+    });
+    if (!notification) {
+      throw new NotFoundException('Notification not found');
+    }
+    if (
+      userId !== 'ALL' &&
+      notification.userId !== userId &&
+      !notification.userId.startsWith('BROADCAST:')
+    ) {
+      throw new NotFoundException('Notification not found');
+    }
+    await this.prisma.notification.delete({
+      where: { id: notificationId },
+    });
+    return { success: true, message: 'Notification deleted successfully', id: notificationId };
   }
 
   async getUnreadCount(userId: string): Promise<number> {

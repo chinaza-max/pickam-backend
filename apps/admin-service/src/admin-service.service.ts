@@ -11,7 +11,7 @@ import {
   UpdateDropOffPartnerDto,
 } from './dto/admin.dto';
 import { PaginationQueryDto, buildPaginatedResponse } from 'libs/common';
-import { UserRole, OrderStatus } from 'libs/constants';
+import { UserRole, OrderStatus, SYSTEM_ROLES, RoleInfo } from 'libs/constants';
 
 @Injectable()
 export class AdminServiceService {
@@ -250,7 +250,7 @@ export class AdminServiceService {
     });
     if (existing) {
       throw new BadRequestException(
-        `A pricing rule for this zone-to-zone route already exists (id: ${existing.id}). Use PUT /admin/pricing/${existing.id} to update it.`,
+        'A pricing rule for this route already exists. You can edit the existing pricing rule instead of creating a duplicate.',
       );
     }
 
@@ -268,7 +268,7 @@ export class AdminServiceService {
   async getPricingMatrix(id: string) {
     const matrix = await this.prisma.pricingMatrix.findUnique({ where: { id } });
     if (!matrix) {
-      throw new NotFoundException(`Pricing matrix ${id} not found`);
+      throw new NotFoundException('Pricing rule not found');
     }
     return this.enrichPricingMatrix(matrix);
   }
@@ -278,7 +278,7 @@ export class AdminServiceService {
       where: { id },
     });
     if (!existing) {
-      throw new NotFoundException(`Pricing matrix ${id} not found`);
+      throw new NotFoundException('Pricing rule not found');
     }
 
     const updated = await this.prisma.pricingMatrix.update({
@@ -296,10 +296,10 @@ export class AdminServiceService {
   async deletePricingMatrix(id: string) {
     const existing = await this.prisma.pricingMatrix.findUnique({ where: { id } });
     if (!existing) {
-      throw new NotFoundException(`Pricing matrix ${id} not found`);
+      throw new NotFoundException('Pricing rule not found');
     }
     await this.prisma.pricingMatrix.delete({ where: { id } });
-    return { success: true, message: `Pricing matrix ${id} deleted successfully` };
+    return { success: true, message: 'Pricing rule deleted successfully' };
   }
 
   /** Fetches zone names and formats price for a single PricingMatrix row */
@@ -405,7 +405,7 @@ export class AdminServiceService {
       destinationZoneId = destinationLandmark.zoneId;
     } else if (!pickupZoneId || !destinationZoneId) {
       throw new BadRequestException(
-        'You must provide either (fromZoneId & toZoneId) OR (fromLandmarkId & toLandmarkId)',
+        'Please provide either pickup and destination zones, or pickup and destination landmarks.',
       );
     }
 
@@ -415,10 +415,10 @@ export class AdminServiceService {
     ]);
 
     if (!fromZone) {
-      throw new NotFoundException(`Origin zone ${pickupZoneId} not found`);
+      throw new NotFoundException('Origin zone not found');
     }
     if (!toZone) {
-      throw new NotFoundException(`Destination zone ${destinationZoneId} not found`);
+      throw new NotFoundException('Destination zone not found');
     }
 
     // 1. Same-zone delivery -> returns zone basePrice
@@ -459,7 +459,7 @@ export class AdminServiceService {
 
     if (!matrix) {
       throw new BadRequestException(
-        `Delivery route between zone "${fromZone.name}" and zone "${toZone.name}" has not been configured`,
+        `Delivery pricing between zone "${fromZone.name}" and zone "${toZone.name}" has not been configured yet.`,
       );
     }
 
@@ -1005,6 +1005,22 @@ export class AdminServiceService {
       orderBy: { name: 'asc' },
     });
     return partners;
+  }
+
+  // ==========================================
+  // ROLE MANAGEMENT (SYSTEM ROLES)
+  // ==========================================
+  listRoles(): RoleInfo[] {
+    return SYSTEM_ROLES;
+  }
+
+  getRole(name: string): RoleInfo {
+    const upper = name.toUpperCase().trim();
+    const role = SYSTEM_ROLES.find((r) => r.name === upper);
+    if (!role) {
+      throw new NotFoundException(`Role '${name}' not found`);
+    }
+    return role;
   }
 }
 

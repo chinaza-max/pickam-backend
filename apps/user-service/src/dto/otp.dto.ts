@@ -10,10 +10,10 @@ export class SendOtpDto {
   @ApiPropertyOptional({
     example: 'EMAIL_VERIFICATION',
     description: 'OTP purpose',
-    enum: ['EMAIL_VERIFICATION', 'PASSWORD_RESET'],
+    enum: ['EMAIL_VERIFICATION', 'PASSWORD_RESET', 'BANK_ACCOUNT_CHANGE'],
   })
   @IsOptional()
-  @IsIn(['EMAIL_VERIFICATION', 'PASSWORD_RESET'])
+  @IsIn(['EMAIL_VERIFICATION', 'PASSWORD_RESET', 'BANK_ACCOUNT_CHANGE'])
   purpose?: string;
 }
 
@@ -29,10 +29,10 @@ export class VerifyOtpDto {
 
   @ApiPropertyOptional({
     example: 'EMAIL_VERIFICATION',
-    enum: ['EMAIL_VERIFICATION', 'PASSWORD_RESET'],
+    enum: ['EMAIL_VERIFICATION', 'PASSWORD_RESET', 'BANK_ACCOUNT_CHANGE'],
   })
   @IsOptional()
-  @IsIn(['EMAIL_VERIFICATION', 'PASSWORD_RESET'])
+  @IsIn(['EMAIL_VERIFICATION', 'PASSWORD_RESET', 'BANK_ACCOUNT_CHANGE'])
   purpose?: string;
 }
 

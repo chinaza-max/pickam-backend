@@ -17,6 +17,10 @@ export class EnvironmentVariables {
   @IsOptional()
   JWT_EXPIRATION = '24h';
 
+  @IsString()
+  @IsOptional()
+  JWT_ADMIN_EXPIRATION = '24h';
+
   @IsNumber()
   @IsOptional()
   @Type(() => Number)
@@ -70,6 +74,10 @@ export class EnvironmentVariables {
   @IsString()
   @IsOptional()
   SAFEHAVEN_WEBHOOK_SECRET?: string;
+
+  @IsString()
+  @IsOptional()
+  FIREBASE_SERVICE_ACCOUNT_PATH?: string;
 }
 
 export function validate(config: Record<string, any>) {

@@ -421,8 +421,42 @@ Retrieve full details, customer information, and event logs of an order.
 
 ## 4. 🔔 Notifications
 
-### 4.1 Get Rider Notifications
-- **Endpoint**: `GET /notifications/me`
+### 4.1 Register / Refresh FCM Device Token
+- **Endpoint**: `POST /notifications/fcm-token`
+- **Auth**: Bearer Token
+- **Body (`application/json`)**:
+  ```json
+  {
+    "fcmToken": "fcm_token_device_abc_12345"
+  }
+  ```
+- **Response (`201 Created`)**:
+  ```json
+  {
+    "success": true,
+    "data": {
+      "ok": true,
+      "message": "FCM token registered successfully"
+    }
+  }
+  ```
+
+### 4.2 Unregister FCM Device Token (Logout)
+- **Endpoint**: `DELETE /notifications/fcm-token`
+- **Auth**: Bearer Token
+- **Response (`200 OK`)**:
+  ```json
+  {
+    "success": true,
+    "data": {
+      "ok": true,
+      "message": "FCM token cleared successfully"
+    }
+  }
+  ```
+
+### 4.3 Get Rider Notifications
+- **Endpoint**: `GET /notifications/me?page=1&limit=20`
 - **Auth**: Bearer Token
 - **Response (`200 OK`)**:
   ```json
@@ -433,16 +467,74 @@ Retrieve full details, customer information, and event logs of an order.
         "id": "notif_102",
         "title": "New Delivery Assigned",
         "message": "You have accepted order ord_88291f0a. Please proceed to pickup location.",
-        "read": false,
+        "type": "ORDER_ASSIGNED",
+        "status": "SENT",
         "createdAt": "2026-10-14T00:20:00.000Z"
       }
-    ]
+    ],
+    "pagination": {
+      "page": 1,
+      "limit": 20,
+      "total": 1,
+      "totalPages": 1
+    }
   }
   ```
 
-### 4.2 Mark Notification Read
+### 4.4 Get Unread Notification Count
+- **Endpoint**: `GET /notifications/me/unread-count`
+- **Auth**: Bearer Token
+- **Response (`200 OK`)**:
+  ```json
+  {
+    "success": true,
+    "data": {
+      "unreadCount": 3
+    }
+  }
+  ```
+
+### 4.5 Mark Notification Read
 - **Endpoint**: `PATCH /notifications/:id/read`
 - **Auth**: Bearer Token
+- **Response (`200 OK`)**:
+  ```json
+  {
+    "success": true,
+    "data": {
+      "id": "notif_102",
+      "status": "READ"
+    }
+  }
+  ```
+
+### 4.6 Mark All Notifications Read
+- **Endpoint**: `PATCH /notifications/me/read-all`
+- **Auth**: Bearer Token
+- **Response (`200 OK`)**:
+  ```json
+  {
+    "success": true,
+    "data": {
+      "count": 3
+    }
+  }
+  ```
+
+### 4.7 Send Test Notification
+- **Endpoint**: `POST /notifications/test`
+- **Auth**: Bearer Token
+- **Response (`201 Created`)**:
+  ```json
+  {
+    "success": true,
+    "data": {
+      "id": "notif_uuid",
+      "title": "PickAm Alerts 🛵",
+      "status": "SENT"
+    }
+  }
+  ```
 
 ---
 

@@ -40,6 +40,16 @@ import {
   FundWalletDto,
   CreateDropOffPartnerDto,
   UpdateDropOffPartnerDto,
+  ValidateBankAccountDto,
+  SaveBankAccountDto,
+  WithdrawDto,
+  CreateAdminDto,
+  AssignRoleDto,
+  CreateRoleDto,
+  RegisterFcmTokenDto,
+  SendNotificationDto,
+  BroadcastNotificationDto,
+  SendEmailNotificationDto,
 } from 'libs/dto';
 import { ApiTags, ApiOperation, ApiBearerAuth, ApiResponse, ApiProduces, ApiQuery } from '@nestjs/swagger';
 import { PaginationQueryDto } from 'libs/common';
@@ -68,7 +78,10 @@ export class GatewayController {
       path.startsWith('/profiles') ||
       path.startsWith('/riders/profile') ||
       path.startsWith('/admin/users') ||
-      path.startsWith('/riders')
+      path.startsWith('/admin/admins') ||
+      path.startsWith('/admin/roles') ||
+      path.startsWith('/riders') ||
+      (path.startsWith('/zones') && path.includes('/riders'))
     ) {
       targetUrl = process.env.USER_SERVICE_URL || 'http://localhost:3001';
     } else if (path.startsWith('/wallets')) {
@@ -305,6 +318,99 @@ export class GatewayController {
   }
 
   // ==========================================
+  // ADMIN & ROLE MANAGEMENT
+  // ==========================================
+  @ApiTags('Admin — User & Role Management')
+  @Post('admin/admins')
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Admin: Add a new administrator account with a specified role (Admin only)' })
+  async createAdmin(@Body() dto: CreateAdminDto, @CurrentUser() user: any) {
+    return this.forward('post', '/admin/admins', dto, null, user);
+  }
+
+  @ApiTags('Admin — User & Role Management')
+  @Get('admin/admins')
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Admin: Retrieve paginated list of administrators (Admin only)' })
+  async listAdmins(@Query() query: PaginationQueryDto, @CurrentUser() user: any) {
+    return this.forward('get', '/admin/admins', null, query, user);
+  }
+
+  @ApiTags('Admin — User & Role Management')
+  @Get('admin/admins/:id')
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Admin: Retrieve administrator account details by ID (Admin only)' })
+  async getAdminById(@Param('id') id: string, @CurrentUser() user: any) {
+    return this.forward('get', `/admin/admins/${id}`, null, null, user);
+  }
+
+  @ApiTags('Admin — User & Role Management')
+  @Put('admin/admins/:id/role')
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Admin: Assign or update an administrator role (Admin only)' })
+  async assignAdminRole(@Param('id') id: string, @Body() dto: AssignRoleDto, @CurrentUser() user: any) {
+    return this.forward('put', `/admin/admins/${id}/role`, dto, null, user);
+  }
+
+  @ApiTags('Admin — User & Role Management')
+  @Put('admin/users/:id/role')
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Admin: Assign or update any user role (Admin only)' })
+  async assignUserRole(@Param('id') id: string, @Body() dto: AssignRoleDto, @CurrentUser() user: any) {
+    return this.forward('put', `/admin/users/${id}/role`, dto, null, user);
+  }
+
+  @ApiTags('Admin — User & Role Management')
+  @Delete('admin/admins/:id')
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Admin: Soft delete an administrator account (Admin only)' })
+  async deleteAdmin(@Param('id') id: string, @CurrentUser() user: any) {
+    return this.forward('delete', `/admin/admins/${id}`, null, null, user);
+  }
+
+  @ApiTags('Admin — User & Role Management')
+  @Get('admin/roles')
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Admin: Fetch all available roles and privileges (Admin only)' })
+  async listRoles(@CurrentUser() user: any) {
+    return this.forward('get', '/admin/roles', null, null, user);
+  }
+
+  @ApiTags('Admin — User & Role Management')
+  @Post('admin/roles')
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Admin: Add a new custom role (Admin only)' })
+  async createRole(@Body() dto: CreateRoleDto, @CurrentUser() user: any) {
+    return this.forward('post', '/admin/roles', dto, null, user);
+  }
+
+  @ApiTags('Admin — User & Role Management')
+  @Get('admin/roles/:name')
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Admin: Fetch details of a role by name (Admin only)' })
+  async getRole(@Param('name') name: string, @CurrentUser() user: any) {
+    return this.forward('get', `/admin/roles/${name}`, null, null, user);
+  }
+
+  // ==========================================
   // WALLET (WALLET SERVICE)
   // ==========================================
   @ApiTags('Wallet Operations')
@@ -408,6 +514,82 @@ export class GatewayController {
   @ApiOperation({ summary: 'Process transfer deposits from SafeHaven virtual account' })
   async handleWebhook(@Body() payload: any) {
     return this.forward('post', '/wallets/webhook/safehaven', payload);
+  }
+
+
+  // ==========================================
+  // BANK ACCOUNTS & WITHDRAWALS (SAFEHAVEN)
+  // ==========================================
+
+  @ApiTags('Wallet Operations')
+  @Public()
+  @Get('wallets/banks')
+  @ApiOperation({ summary: 'Get list of supported Nigerian banks' })
+  async getBankList() {
+    return this.forward('get', '/wallets/banks');
+  }
+
+  @ApiTags('Wallet Operations')
+  @Public()
+  @Post('wallets/bank-account/validate')
+  @ApiOperation({ summary: 'Validate bank account number and retrieve account name before connecting' })
+  async validateBankAccount(@Body() dto: ValidateBankAccountDto) {
+    return this.forward('post', '/wallets/bank-account/validate', dto);
+  }
+
+  @ApiTags('Wallet Operations')
+  @Post('wallets/me/bank-account/send-otp')
+  @UseGuards(AuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Send security OTP to registered email before connecting or updating bank account' })
+  async sendBankAccountOtp(@CurrentUser() user: any) {
+    return this.forward('post', '/wallets/me/bank-account/send-otp', null, null, user);
+  }
+
+  @ApiTags('Wallet Operations')
+  @Post('wallets/me/bank-account')
+  @UseGuards(AuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Connect / save a bank account for current user or rider' })
+  async saveBankAccount(@CurrentUser() user: any, @Body() dto: SaveBankAccountDto) {
+    return this.forward('post', '/wallets/me/bank-account', dto, null, user);
+  }
+
+  @ApiTags('Wallet Operations')
+  @Get('wallets/me/bank-accounts')
+  @UseGuards(AuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'List all connected bank accounts for current user or rider' })
+  async getMyBankAccounts(@CurrentUser() user: any) {
+    return this.forward('get', '/wallets/me/bank-accounts', null, null, user);
+  }
+
+  @ApiTags('Wallet Operations')
+  @Delete('wallets/me/bank-account/:accountId')
+  @UseGuards(AuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Disconnect a bank account for current user or rider' })
+  async deleteBankAccount(@CurrentUser() user: any, @Param('accountId') accountId: string) {
+    return this.forward('delete', `/wallets/me/bank-account/${accountId}`, null, null, user);
+  }
+
+  @ApiTags('Wallet Operations')
+  @Post('wallets/me/withdraw')
+  @UseGuards(AuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Withdraw funds from wallet to connected bank account' })
+  async withdraw(@CurrentUser() user: any, @Body() dto: WithdrawDto) {
+    return this.forward('post', '/wallets/me/withdraw', dto, null, user);
+  }
+
+  @ApiTags('Admin Operations')
+  @Get('admin/users/:userId/bank-accounts')
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Admin: View connected bank accounts for a specific user or rider' })
+  async getUserBankAccounts(@CurrentUser() user: any, @Param('userId') userId: string) {
+    return this.forward('get', `/wallets/users/${userId}/bank-accounts`, null, null, user);
   }
 
   // ==========================================
@@ -515,7 +697,7 @@ export class GatewayController {
   @Get('notifications/me')
   @UseGuards(AuthGuard)
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Get paginated notification history for current user' })
+  @ApiOperation({ summary: 'Get paginated notification history for current user (including relevant announcements)' })
   async getMyNotifications(@CurrentUser() user: any, @Query() query: PaginationQueryDto) {
     return this.forward('get', '/notifications/me', null, query, user);
   }
@@ -533,9 +715,27 @@ export class GatewayController {
   @Post('notifications/fcm-token')
   @UseGuards(AuthGuard)
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Register/refresh FCM push notification token for current user' })
-  async registerFcmToken(@CurrentUser() user: any, @Body() body: { fcmToken: string }) {
-    return this.forward('post', '/notifications/fcm-token', body, null, user);
+  @ApiOperation({ summary: 'Register or refresh FCM push notification device token for current user' })
+  async registerFcmToken(@CurrentUser() user: any, @Body() dto: RegisterFcmTokenDto) {
+    return this.forward('post', '/notifications/fcm-token', dto, null, user);
+  }
+
+  @ApiTags('Notifications')
+  @Delete('notifications/fcm-token')
+  @UseGuards(AuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Unregister / clear FCM push notification token on user logout' })
+  async removeFcmToken(@CurrentUser() user: any) {
+    return this.forward('delete', '/notifications/fcm-token', null, null, user);
+  }
+
+  @ApiTags('Notifications')
+  @Get('notifications/:id')
+  @UseGuards(AuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Get details of a specific notification by ID' })
+  async getNotificationById(@CurrentUser() user: any, @Param('id') id: string) {
+    return this.forward('get', `/notifications/${id}`, null, null, user);
   }
 
   @ApiTags('Notifications')
@@ -557,6 +757,15 @@ export class GatewayController {
   }
 
   @ApiTags('Notifications')
+  @Delete('notifications/:id')
+  @UseGuards(AuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Delete a single notification from history' })
+  async deleteNotification(@CurrentUser() user: any, @Param('id') id: string) {
+    return this.forward('delete', `/notifications/${id}`, null, null, user);
+  }
+
+  @ApiTags('Notifications')
   @Post('notifications/test')
   @UseGuards(AuthGuard)
   @ApiBearerAuth()
@@ -568,17 +777,17 @@ export class GatewayController {
       '/notifications',
       {
         userId,
-        title: 'PickAm Rider Alerts 🛵',
+        title: 'PickAm Alerts 🛵',
         message: 'Push notification & sound chime test successful! You are ready for live orders.',
         type: 'TEST_NOTIFICATION',
-        data: { test: 'true' },
+        data: { test: 'true', timestamp: new Date().toISOString() },
       },
       null,
-      null,
+      user,
     );
   }
 
-  @ApiTags('Admin — Audit Logs')
+  @ApiTags('Admin — Notifications')
   @Get('admin/notifications')
   @UseGuards(AuthGuard, RolesGuard)
   @Roles(UserRole.ADMIN)
@@ -594,8 +803,38 @@ export class GatewayController {
   @Roles(UserRole.ADMIN)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Admin: Broadcast push notification to topic (riders, customers, or all)' })
-  async broadcastNotification(@CurrentUser() user: any, @Body() body: any) {
-    return this.forward('post', '/notifications/broadcast', body, null, user);
+  async broadcastNotification(@CurrentUser() user: any, @Body() dto: BroadcastNotificationDto) {
+    return this.forward('post', '/notifications/broadcast', dto, null, user);
+  }
+
+  @ApiTags('Admin — Notifications')
+  @Post('admin/notifications/send')
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Admin: Dispatch a notification to a specific user (push + in-app + optional email)' })
+  async sendNotificationToUser(@CurrentUser() user: any, @Body() dto: SendNotificationDto) {
+    return this.forward('post', '/notifications', dto, null, user);
+  }
+
+  @ApiTags('Admin — Notifications')
+  @Post('admin/notifications/email')
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Admin: Dispatch an email notification to any recipient' })
+  async sendEmailNotification(@CurrentUser() user: any, @Body() dto: SendEmailNotificationDto) {
+    return this.forward('post', '/notifications/email', dto, null, user);
+  }
+
+  @ApiTags('Admin — Notifications')
+  @Delete('admin/notifications/:id')
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Admin: Delete any notification by ID' })
+  async adminDeleteNotification(@CurrentUser() user: any, @Param('id') id: string) {
+    return this.forward('delete', `/notifications/${id}`, null, null, user);
   }
 
   // ==========================================
@@ -1258,6 +1497,47 @@ export class GatewayController {
   @ApiOperation({ summary: 'Admin: Get rider operating zones' })
   async getRiderZones(@CurrentUser() user: any, @Param('userId') userId: string) {
     return this.forward('get', `/riders/${userId}/zones`, null, null, user);
+  }
+
+  @ApiTags('Admin — Zones')
+  @Post('admin/zones/:zoneId/riders')
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Admin: Assign/add riders to a zone' })
+  async addRidersToZone(
+    @CurrentUser() user: any,
+    @Param('zoneId') zoneId: string,
+    @Body() dto: { riderIds?: string[]; riderId?: string },
+  ) {
+    return this.forward('post', `/zones/${zoneId}/riders`, dto, null, user);
+  }
+
+  @ApiTags('Admin — Zones')
+  @Get('admin/zones/:zoneId/riders')
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Admin: List riders assigned to a zone' })
+  async getRidersInZone(
+    @CurrentUser() user: any,
+    @Param('zoneId') zoneId: string,
+  ) {
+    return this.forward('get', `/zones/${zoneId}/riders`, null, null, user);
+  }
+
+  @ApiTags('Admin — Zones')
+  @Delete('admin/zones/:zoneId/riders/:riderId')
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Admin: Remove a rider from a zone' })
+  async removeRiderFromZone(
+    @CurrentUser() user: any,
+    @Param('zoneId') zoneId: string,
+    @Param('riderId') riderId: string,
+  ) {
+    return this.forward('delete', `/zones/${zoneId}/riders/${riderId}`, null, null, user);
   }
 
   @ApiTags('Admin — Riders')

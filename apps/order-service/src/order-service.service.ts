@@ -127,30 +127,6 @@ export class OrderServiceService {
       `Your delivery order ${orderId} has been successfully created. We are assigning a rider.`,
     );
 
-    // 7. Notify online riders about the new available delivery
-    try {
-      const onlineRiders = await this.prisma.riderProfile.findMany({
-        where: { status: 'ONLINE' },
-        select: { userId: true },
-      });
-      for (const rider of onlineRiders) {
-        this.sendNotification(
-          rider.userId,
-          'New Delivery Available 🛵',
-          `Order #${orderId} is available for pickup at ${dto.pickupAddress} (₦${Number(price).toLocaleString()}). Tap to accept.`,
-          'ORDER_AVAILABLE',
-          {
-            orderId,
-            pickupAddress: dto.pickupAddress,
-            destinationAddress: dto.destinationAddress,
-            amount: String(price),
-          },
-        );
-      }
-    } catch (err: any) {
-      console.warn('Failed to notify online riders:', err.message);
-    }
-
     return order;
   }
 
@@ -358,9 +334,10 @@ export class OrderServiceService {
     const limit = Number(query.limit) || 20;
     const skip = (page - 1) * limit;
 
+    // Orders are only visible to a rider when explicitly assigned by dispatcher/admin
     const where: any = {
-      status: OrderStatus.PENDING,
-      riderId: null,
+      status: OrderStatus.ASSIGNED,
+      riderId,
     };
 
     // Only show non-expired orders
@@ -410,6 +387,69 @@ export class OrderServiceService {
     return buildPaginatedResponse(formattedOrders, total, page, limit);
   }
 
+  /**
+   * Release payout to courier wallet when order is delivered or receipt is confirmed.
+   * Safe, idempotent, and non-blocking.
+   */
+  private async executeRiderPayout(
+    order: any,
+    riderId: string,
+    source: 'DELIVERY' | 'CUSTOMER_CONFIRMATION' = 'DELIVERY',
+  ): Promise<{ fundsReleased: boolean; riderPayout: number; payoutType: string }> {
+    let riderPayoutAmount = order.riderPayout ? Number(order.riderPayout) : 0;
+    let payoutType = 'PERCENTAGE';
+    let commissionRate = 80;
+
+    try {
+      const riderProfile = await this.prisma.riderProfile.findUnique({
+        where: { userId: riderId },
+      });
+
+      if (riderProfile) {
+        payoutType = (riderProfile.payoutType || 'PERCENTAGE').toUpperCase();
+        commissionRate = riderProfile.commissionRate ? Number(riderProfile.commissionRate) : 80;
+      }
+
+      if (payoutType === 'PERCENTAGE') {
+        riderPayoutAmount = Math.round((Number(order.amount) * commissionRate) / 100);
+
+        // Credit rider wallet via Wallet Service
+        const walletServiceUrl = process.env.WALLET_SERVICE_URL || 'http://localhost:3002';
+        await firstValueFrom(
+          this.httpService.post(`${walletServiceUrl}/wallets/credit`, {
+            userId: riderId,
+            amount: riderPayoutAmount,
+            reference: `earnings_${order.id}`,
+            description: `Earnings (${commissionRate}% payout) for delivery #${order.id}`,
+          }),
+        );
+
+        this.sendNotification(
+          riderId,
+          'Earnings Released! 💰',
+          source === 'DELIVERY'
+            ? `You completed delivery #${order.id}! ₦${riderPayoutAmount.toLocaleString()} (${commissionRate}%) has been added to your wallet.`
+            : `Customer confirmed receipt for order ${order.id}! ₦${riderPayoutAmount.toLocaleString()} (${commissionRate}%) has been added to your wallet.`,
+          'PAYOUT_RECEIVED',
+          { orderId: order.id, amount: String(riderPayoutAmount) },
+        );
+      } else {
+        // MONTHLY SALARY plan: Deliveries are tracked without per-order wallet credit
+        riderPayoutAmount = 0;
+        this.sendNotification(
+          riderId,
+          'Delivery Completed! ✓',
+          `Order #${order.id} marked as delivered. Recorded toward your monthly delivery performance.`,
+        );
+      }
+
+      return { fundsReleased: true, riderPayout: riderPayoutAmount, payoutType };
+    } catch (err: any) {
+      console.error(`Failed to process rider payout for order ${order.id}:`, err?.message || err);
+      return { fundsReleased: false, riderPayout: riderPayoutAmount, payoutType };
+    }
+  }
+
   async updateOrderStatus(orderId: string, status: OrderStatus, userId: string, role: string) {
     const order = await this.prisma.order.findUnique({
       where: { id: orderId },
@@ -425,12 +465,32 @@ export class OrderServiceService {
     }
 
     if (order.status === OrderStatus.DELIVERED || order.status === OrderStatus.CANCELLED) {
-      throw new BadRequestException(`Cannot update order in ${order.status} status`);
+      if (order.status === OrderStatus.DELIVERED && status === OrderStatus.DELIVERED && !order.fundsReleased) {
+        // Order is already delivered, but funds were not released yet; allow re-evaluating payout
+      } else {
+        throw new BadRequestException(`Cannot update order in ${order.status} status`);
+      }
+    }
+
+    const activeRiderId = order.riderId || (role === UserRole.RIDER ? userId : null);
+    let fundsReleased = order.fundsReleased;
+    let riderPayoutAmount = order.riderPayout ? Number(order.riderPayout) : 0;
+
+    // When order is delivered, release courier earnings to wallet if not already released
+    if (status === OrderStatus.DELIVERED && !fundsReleased && activeRiderId) {
+      const payoutResult = await this.executeRiderPayout(order, activeRiderId);
+      fundsReleased = payoutResult.fundsReleased;
+      riderPayoutAmount = payoutResult.riderPayout;
     }
 
     const updated = await this.prisma.order.update({
       where: { id: orderId },
-      data: { status },
+      data: {
+        status,
+        ...(status === OrderStatus.DELIVERED && fundsReleased
+          ? { fundsReleased: true, riderPayout: riderPayoutAmount }
+          : {}),
+      },
     });
 
     const riderInfo = await this.getRiderVehicleInfo(order.riderId || userId);
@@ -475,7 +535,6 @@ export class OrderServiceService {
     });
 
     // Notify Rider of delivery status progression
-    const activeRiderId = order.riderId || (role === UserRole.RIDER ? userId : null);
     if (activeRiderId) {
       let riderTitle = '';
       let riderMsg = '';
@@ -611,52 +670,16 @@ export class OrderServiceService {
       };
     }
 
-    let riderPayoutAmount = 0;
+    let riderPayoutAmount = order.riderPayout ? Number(order.riderPayout) : 0;
+    let fundsReleased = order.fundsReleased;
     let payoutType = 'PERCENTAGE';
-    let commissionRate = 80;
+    const activeRiderId = order.riderId;
 
-    if (order.riderId) {
-      try {
-        const riderProfile = await this.prisma.riderProfile.findUnique({
-          where: { userId: order.riderId },
-        });
-
-        if (riderProfile) {
-          payoutType = (riderProfile.payoutType || 'PERCENTAGE').toUpperCase();
-          commissionRate = riderProfile.commissionRate ? Number(riderProfile.commissionRate) : 80;
-        }
-
-        if (payoutType === 'PERCENTAGE') {
-          riderPayoutAmount = Math.round((Number(order.amount) * commissionRate) / 100);
-
-          // Credit rider wallet via Wallet Service
-          const walletServiceUrl = process.env.WALLET_SERVICE_URL || 'http://localhost:3002';
-          await firstValueFrom(
-            this.httpService.post(`${walletServiceUrl}/wallets/credit`, {
-              userId: order.riderId,
-              amount: riderPayoutAmount,
-              reference: `earnings_${order.id}`,
-              description: `Earnings (${commissionRate}% payout) for delivery #${order.id}`,
-            }),
-          );
-
-          this.sendNotification(
-            order.riderId,
-            'Earnings Released! 💰',
-            `Customer confirmed receipt for order ${order.id}! ₦${riderPayoutAmount} (${commissionRate}%) has been added to your wallet.`,
-          );
-        } else {
-          // MONTHLY SALARY plan: Deliveries are tracked without per-order wallet credit
-          riderPayoutAmount = 0;
-          this.sendNotification(
-            order.riderId,
-            'Delivery Confirmed! ✓',
-            `Customer confirmed receipt for order ${order.id}. Recorded toward your monthly delivery performance.`,
-          );
-        }
-      } catch (err) {
-        console.error(`Failed to process rider payout for order ${orderId}:`, err.message);
-      }
+    if (!fundsReleased && activeRiderId) {
+      const payoutResult = await this.executeRiderPayout(order, activeRiderId, 'CUSTOMER_CONFIRMATION');
+      fundsReleased = payoutResult.fundsReleased;
+      riderPayoutAmount = payoutResult.riderPayout;
+      payoutType = payoutResult.payoutType;
     }
 
     const updated = await this.prisma.order.update({
@@ -665,8 +688,7 @@ export class OrderServiceService {
         status: OrderStatus.DELIVERED,
         isReceived: true,
         receivedAt: new Date(),
-        fundsReleased: true,
-        riderPayout: riderPayoutAmount,
+        ...(fundsReleased ? { fundsReleased: true, riderPayout: riderPayoutAmount } : {}),
       },
     });
 

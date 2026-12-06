@@ -34,20 +34,33 @@ export class SafeHavenService {
     private readonly httpService: HttpService,
     private readonly configService: ConfigService,
   ) {
-    const env = this.configService.get<string>('SAFEHAVEN_ENVIRONMENT') || 'sandBox';
+    const env = (this.configService.get<string>('SAFEHAVEN_ENVIRONMENT') || 'sandBox').toLowerCase();
     this.apiUrl =
-      env === 'production'
+      env === 'production' || env === 'live'
         ? 'https://api.safehavenmfb.com'
         : 'https://api.sandbox.safehavenmfb.com';
 
-    this.clientId = this.configService.get<string>('SAFEHAVEN_CLIENT_ID') || '';
-    this.clientAssertion = this.configService.get<string>('SAFEHAVEN_CLIENT_ASSERTION') || '';
+    this.clientId =
+      this.configService.get<string>('SAFEHAVEN_CLIENT_ID') ||
+      this.configService.get<string>('SAVE_HEAVEN_CLIENTID') ||
+      '';
+    this.clientAssertion =
+      this.configService.get<string>('SAFEHAVEN_CLIENT_ASSERTION') ||
+      this.configService.get<string>('SAVE_HEAVEN_CLIENT_ASSERTION') ||
+      '';
     this.clientAssertionType =
       this.configService.get<string>('SAFEHAVEN_CLIENT_ASSERTION_TYPE') ||
+      this.configService.get<string>('SAVE_HEAVEN_CLIENT_ASSERTION_TYPE') ||
       'urn:ietf:params:oauth:client-assertion-type:jwt-bearer';
-    this.settlementBankCode = this.configService.get<string>('SAFEHAVEN_BANK_CODE') || '090286';
+    this.settlementBankCode =
+      this.configService.get<string>('SAFEHAVEN_BANK_CODE') ||
+      this.configService.get<string>('SAVE_HEAVEN_BANK_CODE') ||
+      '090286';
     this.settlementAccountNumber =
-      this.configService.get<string>('SAFEHAVEN_ACCOUNT_NUMBER') || '';
+      this.configService.get<string>('SAFEHAVEN_ACCOUNT_NUMBER') ||
+      this.configService.get<string>('SAVE_HEAVEN_ACCOUNT_NUMBER') ||
+      this.configService.get<string>('DEBITACCOUNTNUMBER') ||
+      '';
   }
 
   /* ─────────────────── AUTH ─────────────────── */
@@ -599,5 +612,15 @@ export class SafeHavenService {
         expiresAt: new Date(Date.now() + ttl * 1000),
       };
     }
+  }
+
+  getDebitAccountNumber(): string {
+    return (
+      this.settlementAccountNumber ||
+      this.configService.get<string>('DEBITACCOUNTNUMBER') ||
+      this.configService.get<string>('SAFEHAVEN_ACCOUNT_NUMBER') ||
+      this.configService.get<string>('SAVE_HEAVEN_ACCOUNT_NUMBER') ||
+      '0112825591'
+    );
   }
 }

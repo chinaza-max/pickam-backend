@@ -20,6 +20,8 @@ All admin requests passing through the API Gateway (`http://localhost:3000`) req
 Authorization: Bearer {{accessToken}}
 ```
 
+> **Admin Token Lifetime:** Administrative JWT tokens expire after **24 hours (`24h`)**. Configure `JWT_ADMIN_EXPIRATION="24h"` in your environment variables.
+
 ---
 
 ## 2. Admin Privilege System & Role-Based Access Control (RBAC)
@@ -331,6 +333,280 @@ curl -X GET "http://localhost:3000/admin/users/usr_abc123" \
     "totalPages": 1,
     "hasNext": false,
     "hasPrevious": false
+  }
+}
+```
+
+---
+
+#### 1.9 Create Administrator Account
+* **HTTP Method:** `POST`
+* **Route:** `/admin/admins` (or `/admin/users/admins`)
+* **Privilege Required:** `SUPER_ADMIN` or `ADMIN`
+
+##### Request Body (JSON)
+```json
+{
+  "email": "ops.lead@pickam.com",
+  "password": "SecurePassword123!",
+  "firstName": "Alex",
+  "lastName": "Nwosu",
+  "phoneNumber": "+2348011223344",
+  "role": "OPERATIONS_ADMIN"
+}
+```
+
+##### Success Response (201 Created)
+```json
+{
+  "success": true,
+  "data": {
+    "message": "Admin account created successfully",
+    "admin": {
+      "id": "adm_uuid_1001",
+      "email": "ops.lead@pickam.com",
+      "role": "OPERATIONS_ADMIN",
+      "status": "ACTIVE",
+      "isVerified": true,
+      "createdAt": "2026-10-31T12:00:00.000Z",
+      "profile": {
+        "id": "prof_uuid_1001",
+        "firstName": "Alex",
+        "lastName": "Nwosu",
+        "phoneNumber": "+2348011223344"
+      }
+    }
+  }
+}
+```
+
+---
+
+#### 1.10 List Administrators (Paginated & Filterable)
+* **HTTP Method:** `GET`
+* **Route:** `/admin/admins` (or `/admin/users/admins`)
+* **Privilege Required:** `SUPER_ADMIN` or `ADMIN`
+
+##### Query Parameters
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `page` | number | `1` | Page number |
+| `limit` | number | `20` | Items per page |
+| `search` | string | `""` | Search name, email, phone |
+| `role` | string | `""` | Filter by specific role (`SUPER_ADMIN`, `OPERATIONS_ADMIN`, etc.) |
+| `status` | string | `""` | Filter by status (`ACTIVE`, `SUSPENDED`) |
+
+##### Success Response (200 OK)
+```json
+{
+  "success": true,
+  "data": [
+    {
+      "id": "adm_uuid_1001",
+      "email": "ops.lead@pickam.com",
+      "role": "OPERATIONS_ADMIN",
+      "status": "ACTIVE",
+      "isVerified": true,
+      "lastLoginAt": null,
+      "createdAt": "2026-10-31T12:00:00.000Z",
+      "profile": {
+        "firstName": "Alex",
+        "lastName": "Nwosu",
+        "phoneNumber": "+2348011223344"
+      }
+    }
+  ],
+  "pagination": {
+    "page": 1,
+    "limit": 20,
+    "total": 1,
+    "totalPages": 1,
+    "hasNext": false,
+    "hasPrevious": false
+  }
+}
+```
+
+---
+
+#### 1.11 Get Administrator by ID
+* **HTTP Method:** `GET`
+* **Route:** `/admin/admins/:id`
+* **Privilege Required:** `SUPER_ADMIN` or `ADMIN`
+
+##### Success Response (200 OK)
+```json
+{
+  "success": true,
+  "data": {
+    "id": "adm_uuid_1001",
+    "email": "ops.lead@pickam.com",
+    "role": "OPERATIONS_ADMIN",
+    "status": "ACTIVE",
+    "isVerified": true,
+    "profile": {
+      "firstName": "Alex",
+      "lastName": "Nwosu",
+      "phoneNumber": "+2348011223344"
+    }
+  }
+}
+```
+
+---
+
+#### 1.12 Assign / Update Administrator Role
+* **HTTP Method:** `PUT` (or `PATCH`)
+* **Route:** `/admin/admins/:id/role` (or `/admin/users/:id/role`)
+* **Privilege Required:** `SUPER_ADMIN` or `ADMIN`
+
+##### Request Body (JSON)
+```json
+{
+  "role": "FINANCE_ADMIN"
+}
+```
+
+##### Success Response (200 OK)
+```json
+{
+  "success": true,
+  "data": {
+    "message": "Role successfully updated to FINANCE_ADMIN",
+    "user": {
+      "id": "adm_uuid_1001",
+      "email": "ops.lead@pickam.com",
+      "role": "FINANCE_ADMIN",
+      "status": "ACTIVE",
+      "isVerified": true,
+      "profile": {
+        "firstName": "Alex",
+        "lastName": "Nwosu",
+        "phoneNumber": "+2348011223344"
+      }
+    }
+  }
+}
+```
+
+---
+
+#### 1.13 Soft Delete Administrator Account
+* **HTTP Method:** `DELETE`
+* **Route:** `/admin/admins/:id`
+* **Privilege Required:** `SUPER_ADMIN`
+
+##### Success Response (200 OK)
+```json
+{
+  "success": true,
+  "data": {
+    "message": "Admin account deleted successfully",
+    "id": "adm_uuid_1001"
+  }
+}
+```
+
+---
+
+#### 1.14 List Available Roles & Privileges
+* **HTTP Method:** `GET`
+* **Route:** `/admin/roles`
+* **Privilege Required:** `ADMIN` or `SUPER_ADMIN`
+
+##### Success Response (200 OK)
+```json
+{
+  "success": true,
+  "data": [
+    {
+      "name": "SUPER_ADMIN",
+      "displayName": "Super Administrator",
+      "description": "Unrestricted system-wide access across all modules, configuration, and governance",
+      "privileges": ["SUPER_ADMIN", "USER_MANAGEMENT", "OPERATIONS", "FINANCE", "SUPPORT"],
+      "isSystemRole": true
+    },
+    {
+      "name": "OPERATIONS_ADMIN",
+      "displayName": "Operations Administrator",
+      "description": "Manages zones, landmarks, rider operating zones, drop-off partners, and order dispatches",
+      "privileges": ["OPERATIONS"],
+      "isSystemRole": true
+    },
+    {
+      "name": "FINANCE_ADMIN",
+      "displayName": "Finance Administrator",
+      "description": "Manages pricing matrix, rate calculations, user wallets, payouts, and financial audit logs",
+      "privileges": ["FINANCE"],
+      "isSystemRole": true
+    },
+    {
+      "name": "SUPPORT_ADMIN",
+      "displayName": "Support Administrator",
+      "description": "Manages customer and rider user accounts, order logs, disputes, and notification logs",
+      "privileges": ["USER_MANAGEMENT", "SUPPORT"],
+      "isSystemRole": true
+    },
+    {
+      "name": "ADMIN",
+      "displayName": "Administrator",
+      "description": "General administrative operations across the platform",
+      "privileges": ["USER_MANAGEMENT", "OPERATIONS", "SUPPORT"],
+      "isSystemRole": true
+    }
+  ]
+}
+```
+
+---
+
+#### 1.15 Add Custom Role
+* **HTTP Method:** `POST`
+* **Route:** `/admin/roles`
+* **Privilege Required:** `SUPER_ADMIN` or `ADMIN`
+
+##### Request Body (JSON)
+```json
+{
+  "name": "DISPATCH_ADMIN",
+  "displayName": "Dispatch Administrator",
+  "description": "Manages rider order pairing and delivery operations",
+  "privileges": ["OPERATIONS", "USER_MANAGEMENT"]
+}
+```
+
+##### Success Response (201 Created)
+```json
+{
+  "success": true,
+  "data": {
+    "name": "DISPATCH_ADMIN",
+    "displayName": "Dispatch Administrator",
+    "description": "Manages rider order pairing and delivery operations",
+    "privileges": ["OPERATIONS", "USER_MANAGEMENT"],
+    "isSystemRole": false,
+    "createdAt": "2026-10-31T12:00:00.000Z"
+  }
+}
+```
+
+---
+
+#### 1.16 Get Role Details by Name
+* **HTTP Method:** `GET`
+* **Route:** `/admin/roles/:name`
+* **Privilege Required:** `ADMIN` or `SUPER_ADMIN`
+
+##### Success Response (200 OK)
+```json
+{
+  "success": true,
+  "data": {
+    "name": "OPERATIONS_ADMIN",
+    "displayName": "Operations Administrator",
+    "description": "Manages zones, landmarks, rider operating zones, drop-off partners, and order dispatches",
+    "privileges": ["OPERATIONS"],
+    "isSystemRole": true
   }
 }
 ```
@@ -999,6 +1275,120 @@ curl -X GET "http://localhost:3000/admin/users/usr_abc123" \
     }
   ],
   "pagination": { "page": 1, "limit": 20, "total": 100, "totalPages": 5 }
+}
+```
+
+---
+
+#### 4.1.1 Broadcast Push Notification to Topic
+* **HTTP Method:** `POST`
+* **Route:** `/admin/notifications/broadcast`
+* **Privilege Required:** `ADMIN` or `SUPER_ADMIN`
+
+##### Request Body (JSON)
+```json
+{
+  "topic": "riders",
+  "title": "Peak Surcharge Alert",
+  "message": "Heavy rain conditions: surcharge active in Lagos Island.",
+  "type": "BROADCAST",
+  "data": { "zone": "Lagos Island" }
+}
+```
+
+##### Success Response (201 Created)
+```json
+{
+  "success": true,
+  "data": {
+    "id": "notif_broadcast_01",
+    "userId": "BROADCAST:riders",
+    "title": "Peak Surcharge Alert",
+    "message": "Heavy rain conditions: surcharge active in Lagos Island.",
+    "type": "BROADCAST",
+    "status": "SENT"
+  }
+}
+```
+
+---
+
+#### 4.1.2 Dispatch Notification to User
+* **HTTP Method:** `POST`
+* **Route:** `/admin/notifications/send`
+* **Privilege Required:** `ADMIN` or `SUPER_ADMIN`
+
+##### Request Body (JSON)
+```json
+{
+  "userId": "usr_abc123",
+  "title": "Account Notice",
+  "message": "Your rider documents have been approved. You can now go online.",
+  "type": "ACCOUNT_VERIFIED",
+  "data": { "status": "APPROVED" }
+}
+```
+
+##### Success Response (201 Created)
+```json
+{
+  "success": true,
+  "data": {
+    "id": "notif_user_01",
+    "userId": "usr_abc123",
+    "title": "Account Notice",
+    "message": "Your rider documents have been approved. You can now go online.",
+    "type": "ACCOUNT_VERIFIED",
+    "status": "SENT"
+  }
+}
+```
+
+---
+
+#### 4.1.3 Dispatch Transactional Email
+* **HTTP Method:** `POST`
+* **Route:** `/admin/notifications/email`
+* **Privilege Required:** `ADMIN` or `SUPER_ADMIN`
+
+##### Request Body (JSON)
+```json
+{
+  "to": "customer@example.com",
+  "subject": "PickAm Delivery Confirmation",
+  "message": "Your parcel #PK-10293 has been delivered successfully."
+}
+```
+
+##### Success Response (201 Created)
+```json
+{
+  "success": true,
+  "data": {
+    "success": true,
+    "to": "customer@example.com",
+    "subject": "PickAm Delivery Confirmation",
+    "message": "Email dispatched successfully"
+  }
+}
+```
+
+---
+
+#### 4.1.4 Delete Notification Record
+* **HTTP Method:** `DELETE`
+* **Route:** `/admin/notifications/:id`
+* **Privilege Required:** `ADMIN` or `SUPER_ADMIN`
+
+##### Success Response (200 OK)
+```json
+{
+  "success": true,
+  "data": {
+    "success": true,
+    "message": "Notification deleted successfully",
+    "id": "notif_001"
+  }
 }
 ```
 

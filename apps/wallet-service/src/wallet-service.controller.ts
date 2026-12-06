@@ -1,6 +1,8 @@
+import { ValidateBankAccountDto, SaveBankAccountDto, WithdrawDto } from 'libs/dto';
 import {
   Controller,
   Post,
+  Delete,
   Body,
   Get,
   Param,
@@ -139,5 +141,77 @@ export class WalletServiceController {
     // For MVP, we log the signature and process the payload
     console.log(`Received SafeHaven Webhook. Signature: ${signature}`);
     return this.walletService.handleSafeHavenWebhook(payload);
+  }
+
+  // ─── SAFE HAVEN BANK ACCOUNTS & WITHDRAWALS ───────────────────
+
+  @Public()
+  @Get('banks')
+  @ApiOperation({ summary: 'Get list of Nigerian banks' })
+  async getBankList() {
+    return this.walletService.getBankList();
+  }
+
+  @Public()
+  @Post('bank-account/validate')
+  @ApiOperation({ summary: 'Validate bank account number and get account name' })
+  async validateBankAccount(@Body() dto: ValidateBankAccountDto) {
+    return this.walletService.validateBankAccount(dto.bankCode, dto.accountNumber);
+  }
+
+  @Post('me/bank-account/send-otp')
+  @UseGuards(AuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Request security OTP sent to registered email before adding or changing a bank account' })
+  async sendBankAccountOtp(@CurrentUser('id') userId: string) {
+    return this.walletService.sendBankAccountOtp(userId);
+  }
+
+  @Post('me/bank-account')
+  @UseGuards(AuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Connect / save a bank account for user or rider' })
+  async saveBankAccount(
+    @CurrentUser('id') userId: string,
+    @Body() dto: SaveBankAccountDto,
+  ) {
+    return this.walletService.saveBankAccount(userId, dto);
+  }
+
+  @Get('me/bank-accounts')
+  @UseGuards(AuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Get connected bank accounts for logged-in user or rider' })
+  async getMyBankAccounts(@CurrentUser('id') userId: string) {
+    return this.walletService.getBankAccounts(userId);
+  }
+
+  @Delete('me/bank-account/:accountId')
+  @UseGuards(AuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Disconnect / delete a connected bank account' })
+  async deleteBankAccount(
+    @CurrentUser('id') userId: string,
+    @Param('accountId') accountId: string,
+  ) {
+    return this.walletService.deleteBankAccount(userId, accountId);
+  }
+
+  @Post('me/withdraw')
+  @UseGuards(AuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Withdraw funds from wallet to connected bank account' })
+  async withdraw(
+    @CurrentUser('id') userId: string,
+    @Body() dto: WithdrawDto,
+  ) {
+    return this.walletService.withdraw(userId, dto);
+  }
+
+  @Public()
+  @Get('users/:userId/bank-accounts')
+  @ApiOperation({ summary: 'Internal/Admin: Get connected bank accounts for a specific user or rider' })
+  async getUserBankAccounts(@Param('userId') userId: string) {
+    return this.walletService.getBankAccounts(userId);
   }
 }

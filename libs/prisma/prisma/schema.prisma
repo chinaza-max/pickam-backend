@@ -119,6 +119,23 @@ model VirtualAccount {
   @@schema("wallet_schema")
 }
 
+model BankAccount {
+  id                    String   @id @default(uuid())
+  userId                String
+  bankCode              String
+  bankName              String
+  accountNumber         String
+  accountName           String
+  nameEnquiryReference  String?
+  isDefault             Boolean  @default(true)
+  isDeleted             Boolean  @default(false)
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  @@index([userId])
+  @@schema("wallet_schema")
+}
+
 // ==========================================
 // ORDER SERVICE SCHEMA
 // ==========================================

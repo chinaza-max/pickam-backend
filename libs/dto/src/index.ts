@@ -1,5 +1,5 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsEmail, IsString, MinLength, IsEnum, IsOptional, IsNumber, IsNotEmpty, IsArray } from 'class-validator';
+import { IsEmail, IsString, MinLength, IsEnum, IsOptional, IsNumber, IsNotEmpty, IsArray, IsBoolean, IsObject, IsIn } from 'class-validator';
 import { Type } from 'class-transformer';
 import { UserRole, OrderStatus, RiderStatus, AdminPrivilege, AdminRole } from 'libs/constants';
 
@@ -211,6 +211,177 @@ export class AdminUpdateUserDto {
   @IsString()
   @IsOptional()
   avatarUrl?: string;
+}
+
+export class CreateAdminDto {
+  @ApiProperty({ example: 'admin.jane@pickam.com' })
+  @IsEmail()
+  email: string;
+
+  @ApiProperty({ example: 'AdminPass123!' })
+  @IsString()
+  @MinLength(6, { message: 'Password must be at least 6 characters long' })
+  password: string;
+
+  @ApiProperty({ example: 'Jane' })
+  @IsString()
+  @IsNotEmpty()
+  firstName: string;
+
+  @ApiProperty({ example: 'Doe' })
+  @IsString()
+  @IsNotEmpty()
+  lastName: string;
+
+  @ApiProperty({ example: '+2348012345678' })
+  @IsString()
+  @IsNotEmpty()
+  phoneNumber: string;
+
+  @ApiProperty({
+    example: 'OPERATIONS_ADMIN',
+    required: false,
+    description: 'Admin role (e.g. SUPER_ADMIN, OPERATIONS_ADMIN, FINANCE_ADMIN, SUPPORT_ADMIN, ADMIN, or custom role)',
+  })
+  @IsString()
+  @IsOptional()
+  role?: string;
+
+  @ApiProperty({
+    enum: AdminPrivilege,
+    isArray: true,
+    example: [AdminPrivilege.OPERATIONS],
+    required: false,
+  })
+  @IsArray()
+  @IsOptional()
+  privileges?: AdminPrivilege[];
+}
+
+export class AssignRoleDto {
+  @ApiProperty({
+    example: 'OPERATIONS_ADMIN',
+    description: 'The role to assign to the user/admin (e.g. SUPER_ADMIN, OPERATIONS_ADMIN, FINANCE_ADMIN, SUPPORT_ADMIN, ADMIN, CUSTOMER, RIDER, or custom role)',
+  })
+  @IsString()
+  @IsNotEmpty()
+  role: string;
+}
+
+export class CreateRoleDto {
+  @ApiProperty({ example: 'DISPATCH_ADMIN', description: 'Unique name/code of the role' })
+  @IsString()
+  @IsNotEmpty()
+  name: string;
+
+  @ApiProperty({ example: 'Dispatch Administrator', description: 'Human-friendly display name' })
+  @IsString()
+  @IsNotEmpty()
+  displayName: string;
+
+  @ApiProperty({ example: 'Manages rider dispatches and deliveries', required: false })
+  @IsString()
+  @IsOptional()
+  description?: string;
+
+  @ApiProperty({
+    enum: AdminPrivilege,
+    isArray: true,
+    example: [AdminPrivilege.OPERATIONS, AdminPrivilege.USER_MANAGEMENT],
+    required: false,
+  })
+  @IsArray()
+  @IsOptional()
+  privileges?: AdminPrivilege[];
+}
+
+// ==========================================
+// NOTIFICATION SERVICE DTOs
+// ==========================================
+export class RegisterFcmTokenDto {
+  @ApiProperty({ example: 'fcm_device_token_xyz_123456', description: 'Firebase Cloud Messaging device token' })
+  @IsString()
+  @IsNotEmpty()
+  fcmToken: string;
+}
+
+export class SendNotificationDto {
+  @ApiProperty({ example: 'usr_abc123', description: 'Target user ID' })
+  @IsString()
+  @IsNotEmpty()
+  userId: string;
+
+  @ApiProperty({ example: 'Delivery Update', description: 'Notification title' })
+  @IsString()
+  @IsNotEmpty()
+  title: string;
+
+  @ApiProperty({ example: 'Your package is on its way!', description: 'Notification message body' })
+  @IsString()
+  @IsNotEmpty()
+  message: string;
+
+  @ApiProperty({ example: 'ORDER_UPDATE', description: 'Notification type code', required: false })
+  @IsString()
+  @IsOptional()
+  type?: string;
+
+  @ApiProperty({ example: { orderId: 'ord_123' }, description: 'Additional key-value metadata payload', required: false })
+  @IsObject()
+  @IsOptional()
+  data?: Record<string, string>;
+}
+
+export class BroadcastNotificationDto {
+  @ApiProperty({
+    enum: ['riders', 'customers', 'all'],
+    example: 'riders',
+    description: 'Target broadcast topic: riders, customers, or all',
+  })
+  @IsString()
+  @IsIn(['riders', 'customers', 'all'])
+  topic: 'riders' | 'customers' | 'all';
+
+  @ApiProperty({ example: 'Service Announcement', description: 'Broadcast title' })
+  @IsString()
+  @IsNotEmpty()
+  title: string;
+
+  @ApiProperty({ example: 'Rain surcharge is currently active in Lagos Island.', description: 'Broadcast body' })
+  @IsString()
+  @IsNotEmpty()
+  message: string;
+
+  @ApiProperty({ example: 'BROADCAST', required: false })
+  @IsString()
+  @IsOptional()
+  type?: string;
+
+  @ApiProperty({ example: { alertId: 'alert_001' }, required: false })
+  @IsObject()
+  @IsOptional()
+  data?: Record<string, string>;
+}
+
+export class SendEmailNotificationDto {
+  @ApiProperty({ example: 'customer@example.com', description: 'Recipient email address' })
+  @IsEmail()
+  to: string;
+
+  @ApiProperty({ example: 'PickAm Delivery Notification', description: 'Email subject' })
+  @IsString()
+  @IsNotEmpty()
+  subject: string;
+
+  @ApiProperty({ example: 'Your order has been confirmed.', description: 'Plain text or body message' })
+  @IsString()
+  @IsNotEmpty()
+  message: string;
+
+  @ApiProperty({ example: '<h1>Custom HTML content</h1>', required: false })
+  @IsString()
+  @IsOptional()
+  html?: string;
 }
 
 // ==========================================
@@ -487,3 +658,76 @@ export class UpdateDropOffPartnerDto {
 }
 
 
+
+
+// ==========================================
+// BANK ACCOUNT & WITHDRAWAL DTOs
+// ==========================================
+
+export class ValidateBankAccountDto {
+  @ApiProperty({ example: "090286", description: "SafeHaven / CBN bank code" })
+  @IsString()
+  @IsNotEmpty()
+  bankCode: string;
+
+  @ApiProperty({ example: "0112825591", description: "10-digit NUBAN account number" })
+  @IsString()
+  @IsNotEmpty()
+  accountNumber: string;
+}
+
+export class SaveBankAccountDto {
+  @ApiProperty({ example: "090286", description: "SafeHaven / CBN bank code" })
+  @IsString()
+  @IsNotEmpty()
+  bankCode: string;
+
+  @ApiProperty({ example: "0112825591", description: "10-digit NUBAN account number" })
+  @IsString()
+  @IsNotEmpty()
+  accountNumber: string;
+
+  @ApiProperty({ example: "SafeHaven MFB", required: false, description: "Bank name (optional)" })
+  @IsString()
+  @IsOptional()
+  bankName?: string;
+
+  @ApiProperty({ example: true, required: false, description: "Set this account as the primary default account for payouts" })
+  @IsBoolean()
+  @IsOptional()
+  setAsDefault?: boolean;
+
+  @ApiProperty({ example: "492104", description: "6-digit security OTP code sent to registered email" })
+  @IsString()
+  @IsNotEmpty({ message: "Security OTP is required to connect or update a bank account" })
+  otp: string;
+}
+
+export class DeleteBankAccountDto {
+  @ApiProperty({ example: "492104", required: false, description: "6-digit security OTP code" })
+  @IsString()
+  @IsOptional()
+  otp?: string;
+}
+
+export class WithdrawDto {
+  @ApiProperty({ example: 5000, description: "Amount in NGN to withdraw" })
+  @Type(() => Number)
+  @IsNumber()
+  amount: number;
+
+  @ApiProperty({ example: "090286", required: false, description: "Destination bank code (optional if default account connected)" })
+  @IsString()
+  @IsOptional()
+  bankCode?: string;
+
+  @ApiProperty({ example: "0112825591", required: false, description: "Destination account number (optional if default account connected)" })
+  @IsString()
+  @IsOptional()
+  accountNumber?: string;
+
+  @ApiProperty({ example: "Wallet balance payout", required: false, description: "Transfer narration" })
+  @IsString()
+  @IsOptional()
+  narration?: string;
+}

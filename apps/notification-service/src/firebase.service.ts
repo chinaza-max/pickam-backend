@@ -14,25 +14,32 @@ export class FirebaseService implements OnModuleInit {
   }
 
   private init() {
-    // Try env var first (base64-encoded JSON), then fall back to file
     const envKey = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+    const explicitPath = process.env.FIREBASE_SERVICE_ACCOUNT_PATH;
     const candidatePaths = [
+      explicitPath ? path.resolve(process.cwd(), explicitPath) : null,
+      explicitPath ? path.resolve(explicitPath) : null,
       path.resolve(process.cwd(), 'apps/notification-service/firebase-service-account.json'),
       path.resolve(process.cwd(), 'movie-59f48-firebase-adminsdk-elwb3-e073042467.json'),
       path.resolve(__dirname, 'firebase-service-account.json'),
       path.resolve(__dirname, '../firebase-service-account.json'),
+      path.resolve(__dirname, '../../apps/notification-service/firebase-service-account.json'),
       path.resolve(__dirname, '../../../apps/notification-service/firebase-service-account.json'),
       path.resolve(__dirname, '../../../../movie-59f48-firebase-adminsdk-elwb3-e073042467.json'),
-    ];
+    ].filter(Boolean) as string[];
 
     try {
       let serviceAccount: ServiceAccount;
 
       if (envKey) {
         this.logger.log('Loading Firebase credentials from FIREBASE_SERVICE_ACCOUNT_JSON env var');
-        serviceAccount = JSON.parse(
-          Buffer.from(envKey, 'base64').toString('utf8'),
-        ) as ServiceAccount;
+        try {
+          serviceAccount = JSON.parse(envKey) as ServiceAccount;
+        } catch {
+          serviceAccount = JSON.parse(
+            Buffer.from(envKey, 'base64').toString('utf8'),
+          ) as ServiceAccount;
+        }
       } else {
         const foundPath = candidatePaths.find((p) => fs.existsSync(p));
         if (foundPath) {

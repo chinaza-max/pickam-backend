@@ -18,7 +18,11 @@ export class EmailService {
 
   async sendOtpEmail(to: string, otp: string, purpose: string): Promise<void> {
     const purposeLabel =
-      purpose === 'PASSWORD_RESET' ? 'Password Reset' : 'Email Verification';
+      purpose === 'PASSWORD_RESET'
+        ? 'Password Reset'
+        : purpose === 'BANK_ACCOUNT_CHANGE'
+        ? 'Bank Account Change Security'
+        : 'Email Verification';
 
     const html = `
       <!DOCTYPE html>

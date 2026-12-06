@@ -19,7 +19,16 @@ import { AuthGuard, RolesGuard } from 'libs/guards';
 import { CurrentUser, Public, Roles } from 'libs/decorators';
 import { UserRole } from 'libs/constants';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
-import { SocialLoginDto, LinkSocialDto, AddPasswordDto, ChangePasswordDto, AdminUpdateUserDto } from 'libs/dto';
+import {
+  SocialLoginDto,
+  LinkSocialDto,
+  AddPasswordDto,
+  ChangePasswordDto,
+  AdminUpdateUserDto,
+  CreateAdminDto,
+  AssignRoleDto,
+  CreateRoleDto,
+} from 'libs/dto';
 import { PaginationQueryDto } from 'libs/common';
 
 @ApiTags('Users & Auth')
@@ -173,6 +182,34 @@ export class UserServiceController {
     return this.userService.getRiderZones(userId);
   }
 
+  @Post('zones/:zoneId/riders')
+  @Public()
+  @ApiOperation({ summary: 'Internal/Admin: Assign riders to a zone' })
+  async addRidersToZone(
+    @Param('zoneId') zoneId: string,
+    @Body() dto: { riderIds?: string[]; riderId?: string },
+  ) {
+    const riderIds = dto.riderIds || (dto.riderId ? [dto.riderId] : []);
+    return this.userService.addRidersToZone(zoneId, riderIds);
+  }
+
+  @Get('zones/:zoneId/riders')
+  @Public()
+  @ApiOperation({ summary: 'Internal/Admin: List riders assigned to a zone' })
+  async getRidersInZone(@Param('zoneId') zoneId: string) {
+    return this.userService.getRidersInZone(zoneId);
+  }
+
+  @Delete('zones/:zoneId/riders/:riderId')
+  @Public()
+  @ApiOperation({ summary: 'Internal/Admin: Remove a rider from a zone' })
+  async removeRiderFromZone(
+    @Param('zoneId') zoneId: string,
+    @Param('riderId') riderId: string,
+  ) {
+    return this.userService.removeRiderFromZone(zoneId, riderId);
+  }
+
   @Put('riders/:userId/payout-settings')
   @Public()
   @ApiOperation({ summary: 'Internal/Admin: Update rider compensation model (PERCENTAGE or MONTHLY salary)' })
@@ -240,5 +277,85 @@ export class UserServiceController {
   @ApiOperation({ summary: 'Admin: View a user\'s order history log' })
   async viewUserOrders(@Param('id') id: string, @Query() query: PaginationQueryDto) {
     return this.userService.viewUserOrders(id, query);
+  }
+
+  // ==========================================
+  // ADMIN & ROLE MANAGEMENT ENDPOINTS
+  // ==========================================
+  @Post('admin/admins')
+  @Public()
+  @ApiOperation({ summary: 'Admin: Create a new administrator account with specified role' })
+  async createAdmin(@Body() dto: CreateAdminDto) {
+    return this.userService.createAdmin(dto);
+  }
+
+  @Post('admin/users/admins')
+  @Public()
+  @ApiOperation({ summary: 'Admin: Create a new administrator account (alias)' })
+  async createAdminAlt(@Body() dto: CreateAdminDto) {
+    return this.userService.createAdmin(dto);
+  }
+
+  @Get('admin/admins')
+  @Public()
+  @ApiOperation({ summary: 'Admin: Retrieve paginated and searchable list of administrators' })
+  async listAdmins(@Query() query: PaginationQueryDto) {
+    return this.userService.listAdmins(query);
+  }
+
+  @Get('admin/users/admins')
+  @Public()
+  @ApiOperation({ summary: 'Admin: Retrieve paginated list of administrators (alias)' })
+  async listAdminsAlt(@Query() query: PaginationQueryDto) {
+    return this.userService.listAdmins(query);
+  }
+
+  @Get('admin/admins/:id')
+  @Public()
+  @ApiOperation({ summary: 'Admin: Retrieve administrator account details by ID' })
+  async getAdminById(@Param('id') id: string) {
+    return this.userService.getAdminById(id);
+  }
+
+  @Put('admin/admins/:id/role')
+  @Public()
+  @ApiOperation({ summary: 'Admin: Assign/update an administrator account role' })
+  async assignAdminRole(@Param('id') id: string, @Body() dto: AssignRoleDto) {
+    return this.userService.assignRole(id, dto);
+  }
+
+  @Put('admin/users/:id/role')
+  @Public()
+  @ApiOperation({ summary: 'Admin: Assign/update a user account role' })
+  async assignUserRole(@Param('id') id: string, @Body() dto: AssignRoleDto) {
+    return this.userService.assignRole(id, dto);
+  }
+
+  @Delete('admin/admins/:id')
+  @Public()
+  @ApiOperation({ summary: 'Admin: Soft delete an administrator account' })
+  async deleteAdmin(@Param('id') id: string) {
+    return this.userService.deleteAdmin(id);
+  }
+
+  @Get('admin/roles')
+  @Public()
+  @ApiOperation({ summary: 'Admin: Retrieve list of available admin and system roles' })
+  async listRoles() {
+    return this.userService.listRoles();
+  }
+
+  @Post('admin/roles')
+  @Public()
+  @ApiOperation({ summary: 'Admin: Add a new custom role' })
+  async createRole(@Body() dto: CreateRoleDto) {
+    return this.userService.createRole(dto);
+  }
+
+  @Get('admin/roles/:name')
+  @Public()
+  @ApiOperation({ summary: 'Admin: Retrieve details of a specific role by name' })
+  async getRole(@Param('name') name: string) {
+    return this.userService.getRole(name);
   }
 }
