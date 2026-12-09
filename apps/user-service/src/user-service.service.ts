@@ -1300,7 +1300,8 @@ export class UserServiceService implements OnModuleInit {
 
 
   async resetPassword(dto: ResetPasswordDto): Promise<{ message: string; success: boolean }> {
-    const { email, otp, newPassword } = dto;
+    const cleanEmail = dto.email.trim();
+    const { otp, newPassword } = dto;
 
     if (!newPassword || newPassword.length < 6) {
       throw new BadRequestException("Password must be at least 6 characters long");
@@ -1308,7 +1309,7 @@ export class UserServiceService implements OnModuleInit {
 
     const record = await this.prisma.otpRecord.findFirst({
       where: {
-        email,
+        email: { equals: cleanEmail, mode: "insensitive" },
         purpose: "PASSWORD_RESET",
         used: false,
         expiresAt: { gt: new Date() },
@@ -1320,13 +1321,16 @@ export class UserServiceService implements OnModuleInit {
       throw new BadRequestException("Password reset code is invalid or has expired. Please request a new one.");
     }
 
-    const isMatch = await bcrypt.compare(otp, record.otpHash);
+    const isMatch = await bcrypt.compare(otp.trim(), record.otpHash);
     if (!isMatch) {
       throw new BadRequestException("Incorrect verification code. Please check your email and try again.");
     }
 
     const user = await this.prisma.user.findFirst({
-      where: { email, deletedAt: null },
+      where: {
+        email: { equals: cleanEmail, mode: "insensitive" },
+        deletedAt: null,
+      },
     });
     if (!user) {
       throw new NotFoundException("No account found with this email address");

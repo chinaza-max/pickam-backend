@@ -40,10 +40,10 @@ export class WalletService {
       },
     });
 
-    // 2. Attempt initial virtual account provisioning safely
+    // 2. Attempt initial virtual account provisioning safely (without test auto-funding)
     let virtualAcc: any = null;
     try {
-      virtualAcc = await this.refreshVirtualAccount(userId);
+      virtualAcc = await this.refreshVirtualAccount(userId, false);
     } catch (err) {
       this.logger.warn(
         `Initial virtual account provision deferred for user ${userId}: ${err.message}`,
@@ -151,13 +151,23 @@ export class WalletService {
 
     this.logger.log(`Provisioned new temporary SafeHaven virtual account for user ${userId}`);
 
-    if (autoFund) {
+    let isRider = userDetails?.role === 'RIDER';
+    if (!isRider) {
+      const userRecord = await this.prisma.user.findUnique({
+        where: { id: userId },
+        select: { role: true },
+      });
+      isRider = userRecord?.role === 'RIDER';
+    }
+    const shouldAutoFund = autoFund && !isRider;
+
+    if (shouldAutoFund) {
       this.scheduleAutoFunding(userId, virtualAccount.accountNumber, amount, delaySeconds * 1000);
     }
 
     return {
       virtualAccount,
-      autoFunding: autoFund
+      autoFunding: shouldAutoFund
         ? {
             enabled: true,
             amount,

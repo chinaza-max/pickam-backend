@@ -2,12 +2,13 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  ForbiddenException,
   InternalServerErrorException,
 } from '@nestjs/common';
 import { PrismaService } from 'libs/prisma';
 import { HttpService } from '@nestjs/axios';
 import { CreateOrderDto } from './dto/create-order.dto';
-import { OrderStatus, PaymentStatus, UserRole } from 'libs/constants';
+import { OrderStatus, PaymentStatus, UserRole, isRoleAdmin } from 'libs/constants';
 import { firstValueFrom } from 'rxjs';
 import { PaginationQueryDto, buildPaginatedResponse } from 'libs/common';
 
@@ -388,13 +389,13 @@ export class OrderServiceService {
   }
 
   /**
-   * Release payout to courier wallet when order is delivered or receipt is confirmed.
+   * Release payout to courier wallet when customer or admin confirms receipt.
    * Safe, idempotent, and non-blocking.
    */
   private async executeRiderPayout(
     order: any,
     riderId: string,
-    source: 'DELIVERY' | 'CUSTOMER_CONFIRMATION' = 'DELIVERY',
+    source: 'ADMIN_CONFIRMATION' | 'CUSTOMER_CONFIRMATION' = 'CUSTOMER_CONFIRMATION',
   ): Promise<{ fundsReleased: boolean; riderPayout: number; payoutType: string }> {
     let riderPayoutAmount = order.riderPayout ? Number(order.riderPayout) : 0;
     let payoutType = 'PERCENTAGE';
@@ -427,8 +428,8 @@ export class OrderServiceService {
         this.sendNotification(
           riderId,
           'Earnings Released! 💰',
-          source === 'DELIVERY'
-            ? `You completed delivery #${order.id}! ₦${riderPayoutAmount.toLocaleString()} (${commissionRate}%) has been added to your wallet.`
+          source === 'ADMIN_CONFIRMATION'
+            ? `Admin confirmed receipt for order ${order.id}! ₦${riderPayoutAmount.toLocaleString()} (${commissionRate}%) has been added to your wallet.`
             : `Customer confirmed receipt for order ${order.id}! ₦${riderPayoutAmount.toLocaleString()} (${commissionRate}%) has been added to your wallet.`,
           'PAYOUT_RECEIVED',
           { orderId: order.id, amount: String(riderPayoutAmount) },
@@ -438,8 +439,8 @@ export class OrderServiceService {
         riderPayoutAmount = 0;
         this.sendNotification(
           riderId,
-          'Delivery Completed! ✓',
-          `Order #${order.id} marked as delivered. Recorded toward your monthly delivery performance.`,
+          'Delivery Confirmed! ✓',
+          `${source === 'ADMIN_CONFIRMATION' ? 'Admin' : 'Customer'} confirmed receipt for order ${order.id}. Recorded toward your monthly delivery performance.`,
         );
       }
 
@@ -465,32 +466,15 @@ export class OrderServiceService {
     }
 
     if (order.status === OrderStatus.DELIVERED || order.status === OrderStatus.CANCELLED) {
-      if (order.status === OrderStatus.DELIVERED && status === OrderStatus.DELIVERED && !order.fundsReleased) {
-        // Order is already delivered, but funds were not released yet; allow re-evaluating payout
-      } else {
-        throw new BadRequestException(`Cannot update order in ${order.status} status`);
-      }
+      throw new BadRequestException(`Cannot update order in ${order.status} status`);
     }
 
     const activeRiderId = order.riderId || (role === UserRole.RIDER ? userId : null);
-    let fundsReleased = order.fundsReleased;
-    let riderPayoutAmount = order.riderPayout ? Number(order.riderPayout) : 0;
 
-    // When order is delivered, release courier earnings to wallet if not already released
-    if (status === OrderStatus.DELIVERED && !fundsReleased && activeRiderId) {
-      const payoutResult = await this.executeRiderPayout(order, activeRiderId);
-      fundsReleased = payoutResult.fundsReleased;
-      riderPayoutAmount = payoutResult.riderPayout;
-    }
-
+    // Update status only; courier earnings stay pending until customer or admin confirms receipt
     const updated = await this.prisma.order.update({
       where: { id: orderId },
-      data: {
-        status,
-        ...(status === OrderStatus.DELIVERED && fundsReleased
-          ? { fundsReleased: true, riderPayout: riderPayoutAmount }
-          : {}),
-      },
+      data: { status },
     });
 
     const riderInfo = await this.getRiderVehicleInfo(order.riderId || userId);
@@ -646,9 +630,13 @@ export class OrderServiceService {
       throw new NotFoundException('Order not found');
     }
 
-    const isAdmin = role === UserRole.ADMIN || role === UserRole.SUPER_ADMIN;
+    const isAdmin = isRoleAdmin(role);
 
-    if (!isAdmin && role === UserRole.CUSTOMER && order.customerId !== userId) {
+    if (!isAdmin && role !== UserRole.CUSTOMER) {
+      throw new ForbiddenException('Only the customer or an admin can confirm receipt and release funds');
+    }
+
+    if (!isAdmin && order.customerId !== userId) {
       throw new BadRequestException('You do not own this order');
     }
 
@@ -676,7 +664,11 @@ export class OrderServiceService {
     const activeRiderId = order.riderId;
 
     if (!fundsReleased && activeRiderId) {
-      const payoutResult = await this.executeRiderPayout(order, activeRiderId, 'CUSTOMER_CONFIRMATION');
+      const payoutResult = await this.executeRiderPayout(
+        order,
+        activeRiderId,
+        isAdmin ? 'ADMIN_CONFIRMATION' : 'CUSTOMER_CONFIRMATION',
+      );
       fundsReleased = payoutResult.fundsReleased;
       riderPayoutAmount = payoutResult.riderPayout;
       payoutType = payoutResult.payoutType;

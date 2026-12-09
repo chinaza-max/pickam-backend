@@ -126,6 +126,68 @@ Sign in or auto-register using OAuth Google ID tokens.
 
 ---
 
+### 1.3b Forgot Password (Request Reset OTP)
+Send a 6-digit password reset OTP to the user's registered email address. The OTP expires in **10 minutes**.
+- **Endpoint**: `POST /auth/forgot-password`
+- **Auth**: None (Public)
+- **Request Body**:
+  ```json
+  {
+    "email": "mosesogbonna68@gmail.com"
+  }
+  ```
+- **Response (`201 Created` / `200 OK`)**:
+  ```json
+  {
+    "success": true,
+    "data": {
+      "message": "OTP sent to mosesogbonna68@gmail.com. It expires in 10 minutes."
+    },
+    "error": null
+  }
+  ```
+- **Possible Errors**:
+  - `404 Not Found`: `"No account found with this email address"`
+  - `503 Service Unavailable`: SMTP authentication / mail delivery failure
+
+---
+
+### 1.3c Reset Password (Submit OTP & New Password)
+Complete the password reset using the 6-digit OTP from email and the new password.
+> **Important Frontend Note**: Do **not** call `POST /auth/verify-otp` before calling `POST /auth/reset-password`. Calling `verify-otp` marks the OTP as `used: true`, which will cause `reset-password` to reject it as invalid/expired. Go directly from `POST /auth/forgot-password` to `POST /auth/reset-password` (either on the same screen or the next screen).
+
+- **Endpoint**: `POST /auth/reset-password`
+- **Auth**: None (Public)
+- **Request Body**:
+  ```json
+  {
+    "email": "mosesogbonna68@gmail.com",
+    "otp": "482931",
+    "newPassword": "NewSecretPass123"
+  }
+  ```
+  - `email` *(required)*: Registered user email
+  - `otp` *(required)*: 6-digit OTP code received via email
+  - `newPassword` *(required)*: Minimum 6 characters
+- **Response (`201 Created` / `200 OK`)**:
+  ```json
+  {
+    "success": true,
+    "data": {
+      "message": "Password has been reset successfully. Please log in with your new password.",
+      "success": true
+    },
+    "error": null
+  }
+  ```
+- **Possible Errors**:
+  - `400 Bad Request`: `"Password must be at least 6 characters long"`
+  - `400 Bad Request`: `"Password reset code is invalid or has expired. Please request a new one."`
+  - `400 Bad Request`: `"Incorrect verification code. Please check your email and try again."`
+  - `404 Not Found`: `"No account found with this email address"`
+
+---
+
 ### 1.4 Get Rider Profile
 Fetch the current logged-in rider's personal information and vehicle profile.
 - **Endpoint**: `GET /profiles/me`

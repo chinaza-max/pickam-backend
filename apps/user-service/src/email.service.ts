@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import * as nodemailer from 'nodemailer';
 
 @Injectable()
@@ -7,11 +7,30 @@ export class EmailService {
   private transporter: nodemailer.Transporter;
 
   constructor() {
-    this.transporter = nodemailer.createTransport({
+    this.transporter = this.createTransporter();
+  }
+
+  private createTransporter(): nodemailer.Transporter {
+    const user = (process.env.SMTP_USER || '').trim();
+    const pass = (process.env.SMTP_PASS || '').replace(/\s+/g, '');
+    const host = (process.env.SMTP_HOST || '').trim();
+
+    if (host) {
+      const port = Number(process.env.SMTP_PORT) || 587;
+      const secure = process.env.SMTP_SECURE === 'true' || port === 465;
+      return nodemailer.createTransport({
+        host,
+        port,
+        secure,
+        auth: { user, pass },
+      });
+    }
+
+    return nodemailer.createTransport({
       service: 'gmail',
       auth: {
-        user: process.env.SMTP_USER,
-        pass: process.env.SMTP_PASS, // Gmail App Password (16-char)
+        user,
+        pass, // Gmail App Password (16-char)
       },
     });
   }
@@ -80,16 +99,22 @@ export class EmailService {
     `;
 
     try {
+      const fromEmail = (process.env.SMTP_FROM || process.env.SMTP_USER || '').trim();
       await this.transporter.sendMail({
-        from: `"Pickam" <${process.env.SMTP_USER}>`,
+        from: `"Pickam" <${fromEmail}>`,
         to,
         subject: `Your Pickam ${purposeLabel} Code: ${otp}`,
         html,
       });
       this.logger.log(`OTP email sent to ${to} for purpose: ${purpose}`);
-    } catch (err) {
-      this.logger.error(`Failed to send OTP email to ${to}: ${err.message}`);
-      throw err;
+    } catch (err: any) {
+      this.logger.error(`Failed to send OTP email to ${to}: ${err?.message || err}`);
+      if (err?.code === 'EAUTH' || err?.responseCode === 535) {
+        throw new ServiceUnavailableException(
+          'Email service authentication failed. Please update SMTP_USER and a valid Gmail App Password (SMTP_PASS) in .env and restart the backend.',
+        );
+      }
+      throw new ServiceUnavailableException('Failed to send OTP email. Please try again later.');
     }
   }
 }
