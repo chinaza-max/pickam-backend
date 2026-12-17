@@ -254,6 +254,20 @@ export class UserServiceService implements OnModuleInit {
         ? await this.prisma.riderProfile.findUnique({ where: { userId } })
         : null;
 
+    let zones: Array<{ id: string; name: string; stateId: string | null }> = [];
+    if (user.role === UserRole.RIDER) {
+      const riderZones = await this.prisma.riderZone.findMany({
+        where: { riderId: userId },
+      });
+      const zoneIds = riderZones.map((rz) => rz.zoneId);
+      if (zoneIds.length > 0) {
+        zones = await this.prisma.zone.findMany({
+          where: { id: { in: zoneIds } },
+          select: { id: true, name: true, stateId: true },
+        });
+      }
+    }
+
     return {
       id: user.id,
       email: user.email,
@@ -262,6 +276,7 @@ export class UserServiceService implements OnModuleInit {
       status: user.status,
       profile: user.profile,
       riderProfile,
+      zones,
     };
   }
 

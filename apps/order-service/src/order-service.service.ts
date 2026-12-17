@@ -347,16 +347,8 @@ export class OrderServiceService {
       { expiresAt: { gt: new Date() } },
     ];
 
-    // Filter available jobs by the rider's operating zones
-    const riderZones = await this.prisma.riderZone.findMany({
-      where: { riderId },
-    });
-    const riderZoneIds = riderZones.map((rz) => rz.zoneId);
-
     if (query.zoneId) {
       where.pickupZoneId = query.zoneId;
-    } else if (riderZoneIds.length > 0) {
-      where.pickupZoneId = { in: riderZoneIds };
     }
 
     if (query.search) {
