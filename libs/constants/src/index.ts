@@ -109,9 +109,16 @@ export function isRoleAdmin(role: string): boolean {
 export enum OrderStatus {
   PENDING = 'PENDING',
   ASSIGNED = 'ASSIGNED',
+  ARRIVED_PICKUP = 'ARRIVED_PICKUP',
   PICKED_UP = 'PICKED_UP',
+  ARRIVED_DESTINATION = 'ARRIVED_DESTINATION',
   DELIVERED = 'DELIVERED',
   CANCELLED = 'CANCELLED',
+}
+
+export enum UnreachableAction {
+  THIRD_PARTY_DROP_OFF = 'THIRD_PARTY_DROP_OFF',
+  RETURN_TO_SENDER = 'RETURN_TO_SENDER',
 }
 
 export enum PaymentStatus {

@@ -1,5 +1,29 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsString, IsNotEmpty, IsOptional, IsNumber } from 'class-validator';
+import { IsString, IsNotEmpty, IsOptional, IsNumber, IsEnum, IsArray, ValidateNested, ValidateIf } from 'class-validator';
+import { Type } from 'class-transformer';
+import { UnreachableAction } from 'libs/constants';
+
+export class CustomDropOffPartnerDto {
+  @ApiProperty({ example: 'Chioma Okafor' })
+  @IsString()
+  @IsNotEmpty()
+  name: string;
+
+  @ApiProperty({ example: '+2348012345678' })
+  @IsString()
+  @IsNotEmpty()
+  phone: string;
+
+  @ApiProperty({ example: 'Shop 12, Independence Layout' })
+  @IsString()
+  @IsNotEmpty()
+  address: string;
+
+  @ApiProperty({ example: 'Ask for reception desk', required: false })
+  @IsString()
+  @IsOptional()
+  notes?: string;
+}
 
 export class CreateOrderDto {
   @ApiProperty({ example: '32 Broad Street, Lagos Island' })
@@ -50,4 +74,36 @@ export class CreateOrderDto {
   @IsNumber()
   @IsOptional()
   expiresInMinutes?: number;
+
+  @ApiProperty({
+    example: 1200,
+    description: 'Optional customer-proposed starting price (>= zone minimum price)',
+    required: false,
+  })
+  @IsNumber()
+  @IsOptional()
+  offeredPrice?: number;
+
+  @ApiProperty({
+    enum: UnreachableAction,
+    example: UnreachableAction.RETURN_TO_SENDER,
+    required: false,
+    description: 'What the rider should do if recipient is unreachable after arrival countdown',
+  })
+  @IsEnum(UnreachableAction)
+  @IsOptional()
+  unreachableAction?: UnreachableAction;
+
+  @ApiProperty({ type: CustomDropOffPartnerDto, required: false, nullable: true })
+  @ValidateIf((o) => o.customDropOffPartner != null)
+  @ValidateNested()
+  @Type(() => CustomDropOffPartnerDto)
+  @IsOptional()
+  customDropOffPartner?: CustomDropOffPartnerDto | null;
+
+  @ApiProperty({ type: [String], required: false, example: [] })
+  @IsArray()
+  @IsString({ each: true })
+  @IsOptional()
+  removedDropOffPartnerIds?: string[];
 }

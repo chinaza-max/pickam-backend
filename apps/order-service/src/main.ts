@@ -4,9 +4,12 @@ import { OrderServiceModule } from './order-service.module';
 import { HttpExceptionFilter } from 'libs/filters';
 import { TransformInterceptor } from 'libs/interceptors';
 import { ConfigService } from '@nestjs/config';
+import { json, urlencoded } from 'express';
 
 async function bootstrap() {
   const app = await NestFactory.create(OrderServiceModule);
+  app.use(json({ limit: '10mb' }));
+  app.use(urlencoded({ extended: true, limit: '10mb' }));
 
   app.enableCors();
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));

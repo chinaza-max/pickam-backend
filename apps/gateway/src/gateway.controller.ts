@@ -29,6 +29,8 @@ import {
   CreateZoneDto,
   CreateLandmarkDto,
   CreatePricingMatrixDto,
+  NegotiateOrderPriceDto,
+  RespondNegotiationDto,
   SocialLoginDto,
   LinkSocialDto,
   AddPasswordDto,
@@ -40,6 +42,9 @@ import {
   FundWalletDto,
   CreateDropOffPartnerDto,
   UpdateDropOffPartnerDto,
+  UpdateDropOffPreferenceDto,
+  UpdateDropOffSettingsDto,
+  UpdateOrderProofDto,
   ValidateBankAccountDto,
   SaveBankAccountDto,
   WithdrawDto,
@@ -655,6 +660,32 @@ export class GatewayController {
   }
 
   @ApiTags('Delivery Orders')
+  @Post('orders/:id/negotiate')
+  @UseGuards(AuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Propose or counter-offer a delivery price (Customer or assigned Rider)' })
+  async negotiatePrice(
+    @CurrentUser() user: any,
+    @Param('id') orderId: string,
+    @Body() dto: NegotiateOrderPriceDto,
+  ) {
+    return this.forward('post', `/orders/${orderId}/negotiate`, dto, null, user);
+  }
+
+  @ApiTags('Delivery Orders')
+  @Post('orders/:id/negotiate/respond')
+  @UseGuards(AuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Accept or reject a proposed price negotiation' })
+  async respondToNegotiation(
+    @CurrentUser() user: any,
+    @Param('id') orderId: string,
+    @Body() dto: RespondNegotiationDto,
+  ) {
+    return this.forward('post', `/orders/${orderId}/negotiate/respond`, dto, null, user);
+  }
+
+  @ApiTags('Delivery Orders')
   @Post('orders/:id/cancel')
   @UseGuards(AuthGuard)
   @ApiBearerAuth()
@@ -670,6 +701,41 @@ export class GatewayController {
   @ApiOperation({ summary: 'Customer confirms package receipt, releasing payment to courier' })
   async confirmReceipt(@CurrentUser() user: any, @Param('id') orderId: string) {
     return this.forward('post', `/orders/${orderId}/confirm-receipt`, null, null, user);
+  }
+
+  @ApiTags('Delivery Orders')
+  @Put('orders/:id/drop-off-preference')
+  @UseGuards(AuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Update unreachable-recipient drop-off preference or partners' })
+  async updateDropOffPreference(
+    @CurrentUser() user: any,
+    @Param('id') orderId: string,
+    @Body() dto: UpdateDropOffPreferenceDto,
+  ) {
+    return this.forward('put', `/orders/${orderId}/drop-off-preference`, dto, null, user);
+  }
+
+  @ApiTags('Delivery Orders')
+  @Post('orders/:id/start-wait')
+  @UseGuards(AuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Rider starts arrival wait countdown when recipient is unreachable' })
+  async startArrivalWait(@CurrentUser() user: any, @Param('id') orderId: string) {
+    return this.forward('post', `/orders/${orderId}/start-wait`, null, null, user);
+  }
+
+  @ApiTags('Delivery Orders')
+  @Post('orders/:id/proof')
+  @UseGuards(AuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Rider or Admin uploads pickup/delivery item evidence photo' })
+  async uploadOrderProof(
+    @CurrentUser() user: any,
+    @Param('id') orderId: string,
+    @Body() dto: UpdateOrderProofDto,
+  ) {
+    return this.forward('post', `/orders/${orderId}/proof`, dto, null, user);
   }
 
   @ApiTags('Delivery Orders')
@@ -1624,6 +1690,27 @@ export class GatewayController {
   @ApiOperation({ summary: 'Admin: Delete an emergency drop-off partner' })
   async deleteDropOffPartner(@CurrentUser() user: any, @Param('id') id: string) {
     return this.forward('delete', `/admin/drop-off-partners/${id}`, null, null, user);
+  }
+
+  @ApiTags('Admin — Drop-Off Partners')
+  @Public()
+  @Get('admin/settings/drop-off')
+  @ApiOperation({ summary: 'Get configured rider arrival wait countdown minutes (Public)' })
+  async getDropOffSettings() {
+    return this.forward('get', '/admin/settings/drop-off', null, null, null);
+  }
+
+  @ApiTags('Admin — Drop-Off Partners')
+  @Put('admin/settings/drop-off')
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Admin: Update rider arrival wait countdown minutes' })
+  async updateDropOffSettings(
+    @CurrentUser() user: any,
+    @Body() dto: UpdateDropOffSettingsDto,
+  ) {
+    return this.forward('put', '/admin/settings/drop-off', dto, null, user);
   }
 }
 

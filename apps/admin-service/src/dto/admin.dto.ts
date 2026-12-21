@@ -1,5 +1,6 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsString, IsNotEmpty, IsNumber, IsEnum, IsOptional } from 'class-validator';
+import { IsString, IsNotEmpty, IsNumber, IsEnum, IsOptional, Min, Max } from 'class-validator';
+import { Type } from 'class-transformer';
 
 export class CreateStateDto {
   @ApiProperty({ example: 'Enugu' })
@@ -33,6 +34,11 @@ export class CreateZoneDto {
   @IsNumber()
   basePrice: number;
 
+  @ApiProperty({ example: 500, required: false })
+  @IsNumber()
+  @IsOptional()
+  minPrice?: number;
+
   @ApiProperty({ example: 'ACTIVE', required: false })
   @IsString()
   @IsOptional()
@@ -65,6 +71,11 @@ export class CreatePricingMatrixDto {
   @ApiProperty({ example: 1200 })
   @IsNumber()
   price: number;
+
+  @ApiProperty({ example: 900, required: false })
+  @IsNumber()
+  @IsOptional()
+  minPrice?: number;
 
   @ApiProperty({ example: 'ACTIVE', required: false })
   @IsString()
@@ -140,4 +151,13 @@ export class UpdateDropOffPartnerDto {
   @IsString()
   @IsOptional()
   notes?: string;
+}
+
+export class UpdateDropOffSettingsDto {
+  @ApiProperty({ example: 5, description: 'Rider arrival wait countdown in minutes (1-60)' })
+  @Type(() => Number)
+  @IsNumber()
+  @Min(1)
+  @Max(60)
+  dropOffWaitMinutes: number;
 }

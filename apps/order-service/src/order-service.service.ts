@@ -5,10 +5,18 @@ import {
   ForbiddenException,
   InternalServerErrorException,
 } from '@nestjs/common';
+import { createHash } from 'crypto';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from 'libs/prisma';
 import { HttpService } from '@nestjs/axios';
 import { CreateOrderDto } from './dto/create-order.dto';
-import { OrderStatus, PaymentStatus, UserRole, isRoleAdmin } from 'libs/constants';
+import {
+  NegotiateOrderPriceDto,
+  RespondNegotiationDto,
+  UpdateDropOffPreferenceDto,
+  UpdateOrderProofDto,
+} from './dto/update-order.dto';
+import { OrderStatus, PaymentStatus, UserRole, isRoleAdmin, UnreachableAction } from 'libs/constants';
 import { firstValueFrom } from 'rxjs';
 import { PaginationQueryDto, buildPaginatedResponse } from 'libs/common';
 
@@ -19,9 +27,36 @@ export class OrderServiceService {
     private httpService: HttpService,
   ) {}
 
+  private async getConfiguredWaitMinutes(): Promise<number> {
+    const fallback = Math.min(60, Math.max(1, Number(process.env.DROP_OFF_WAIT_MINUTES) || 5));
+    try {
+      const setting = await this.prisma.platformSetting.findUnique({
+        where: { key: 'DROP_OFF_WAIT_MINUTES' },
+      });
+      const parsed = setting ? Number(setting.value) : NaN;
+      if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 60) {
+        return Math.round(parsed);
+      }
+    } catch (err) {
+      console.warn('Failed to load DROP_OFF_WAIT_MINUTES setting, using fallback:', err?.message);
+    }
+    return fallback;
+  }
+
+  private normalizeCustomPartner(input: any) {
+    if (!input || typeof input !== 'object') return null;
+    const name = String(input.name || '').trim();
+    const phone = String(input.phone || '').trim();
+    const address = String(input.address || '').trim();
+    const notes = input.notes ? String(input.notes).trim() : null;
+    if (!name || !phone || !address) return null;
+    return { name, phone, address, notes };
+  }
+
   async createOrder(customerId: string, dto: CreateOrderDto) {
-    // 1. Calculate price from Admin Service
+    // 1. Calculate price & minimum floor from Admin Service
     let price = 1500; // Fallback price in case of service downtime
+    let minPrice = 0;
     let pickupZoneId = 'zone-fallback-1';
     let destinationZoneId = 'zone-fallback-2';
 
@@ -34,7 +69,8 @@ export class OrderServiceService {
         ),
       );
       if (pricingRes.data && pricingRes.data.success) {
-        price = pricingRes.data.data.amount;
+        price = Number(pricingRes.data.data.amount);
+        minPrice = Math.max(price, Number(pricingRes.data.data.minPrice || 0));
         pickupZoneId = pricingRes.data.data.fromZoneId;
         destinationZoneId = pricingRes.data.data.toZoneId;
       }
@@ -42,6 +78,24 @@ export class OrderServiceService {
       console.warn(
         `Failed to calculate price via Admin Service: ${err.message}. Using default MVP pricing: ${price}`,
       );
+    }
+
+    if (minPrice <= 0) {
+      minPrice = price;
+    }
+    const baseQuotedPrice = minPrice;
+
+    if (dto.offeredPrice !== undefined && dto.offeredPrice !== null) {
+      const offered = Math.round(Number(dto.offeredPrice));
+      if (!Number.isFinite(offered) || offered <= 0) {
+        throw new BadRequestException('Offered price must be greater than zero');
+      }
+      if (minPrice > 0 && offered < minPrice) {
+        throw new BadRequestException(
+          `Offered price (₦${offered.toLocaleString()}) cannot be lower than the route minimum price of ₦${minPrice.toLocaleString()}.`,
+        );
+      }
+      price = offered;
     }
 
     // 2. Validate wallet balance in Wallet Service
@@ -69,6 +123,7 @@ export class OrderServiceService {
 
     // 3. Create the order record and deduct wallet balance
     const orderId = await this.generateShortTrackingId();
+    const deliveryCode = this.generateDeliveryCode();
 
     try {
       const walletServiceUrl =
@@ -87,9 +142,17 @@ export class OrderServiceService {
     }
 
     // 4. Save order to DB
-    const expiresAt = dto.expiresInMinutes
-      ? new Date(Date.now() + dto.expiresInMinutes * 60 * 1000)
-      : new Date(Date.now() + 60 * 60 * 1000); // default 60 min expiry
+    const expiresAt = null;
+
+    const dropOffWaitMinutes = await this.getConfiguredWaitMinutes();
+    const unreachableAction =
+      dto.unreachableAction === UnreachableAction.THIRD_PARTY_DROP_OFF
+        ? UnreachableAction.THIRD_PARTY_DROP_OFF
+        : UnreachableAction.RETURN_TO_SENDER;
+    const customDropOffPartner = this.normalizeCustomPartner(dto.customDropOffPartner);
+    const removedDropOffPartnerIds = Array.isArray(dto.removedDropOffPartnerIds)
+      ? Array.from(new Set(dto.removedDropOffPartnerIds.map((id) => String(id).trim()).filter(Boolean)))
+      : [];
 
     const order = await this.prisma.order.create({
       data: {
@@ -102,12 +165,18 @@ export class OrderServiceService {
         pickupLandmarkId: dto.pickupLandmarkId || null,
         destinationLandmarkId: dto.destinationLandmarkId || null,
         amount: price,
+        minPrice,
+        deliveryCode,
         status: OrderStatus.PENDING,
         paymentStatus: PaymentStatus.PAID,
         recipientName: dto.recipientName || null,
         recipientPhone: dto.recipientPhone || null,
         pickupNotes: dto.pickupNotes || null,
         deliveryNotes: dto.deliveryNotes || null,
+        unreachableAction,
+        dropOffWaitMinutes,
+        ...(customDropOffPartner ? { customDropOffPartner } : {}),
+        removedDropOffPartnerIds,
         expiresAt,
       },
     });
@@ -117,18 +186,28 @@ export class OrderServiceService {
       data: {
         orderId: order.id,
         status: OrderStatus.PENDING,
-        description: 'Order placed successfully. Searching for nearby riders.',
+        description:
+          price !== baseQuotedPrice
+            ? `Order placed with customer offer ₦${price.toLocaleString()} (standard ₦${baseQuotedPrice.toLocaleString()}). Searching for nearby riders.`
+            : 'Order placed successfully. Searching for nearby riders.',
       },
     });
 
-    // 6. Trigger Push Notification to Customer
+    // 6. Trigger Push Notification to Customer (delivery code stays hidden until a rider accepts)
     this.sendNotification(
       customerId,
       'Order Placed',
-      `Your delivery order ${orderId} has been successfully created. We are assigning a rider.`,
+      `Your delivery order ${orderId} has been created. Your delivery verification code will appear once a rider accepts the order.`,
     );
 
-    return order;
+    const { deliveryCode: _hiddenCode, ...orderWithoutCode } = order;
+
+    return {
+      ...orderWithoutCode,
+      riderAccepted: false,
+      amount: Number(order.amount),
+      minPrice: order.minPrice !== null ? Number(order.minPrice) : 0,
+    };
   }
 
   async assignRider(orderId: string, riderId: string) {
@@ -149,6 +228,7 @@ export class OrderServiceService {
       data: {
         riderId,
         status: OrderStatus.ASSIGNED,
+        expiresAt: null,
       },
     });
 
@@ -214,17 +294,13 @@ export class OrderServiceService {
         );
       }
 
-      // Check if the order has expired
-      if (order.expiresAt && new Date() > order.expiresAt) {
-        throw new BadRequestException('This order has expired and is no longer available.');
-      }
-
       // Assign rider and update status
       const updated = await tx.order.update({
         where: { id: orderId },
         data: {
           riderId,
           status: OrderStatus.ASSIGNED,
+          expiresAt: null,
         },
       });
 
@@ -238,11 +314,11 @@ export class OrderServiceService {
         },
       });
 
-      // Notify Customer
+      // Notify Customer (including delivery verification code now that a rider has accepted)
       this.sendNotification(
         order.customerId,
-        `${riderInfo.icon} Rider Assigned — ${riderInfo.name}`,
-        `${riderInfo.name} (${riderInfo.vehicleLabel}) accepted your delivery #${orderId} and is heading to the pickup location.`,
+        `${riderInfo.icon} Rider Accepted — ${riderInfo.name}`,
+        `${riderInfo.name} (${riderInfo.vehicleLabel}) accepted your delivery #${orderId} and is heading to pickup. Your delivery code is ${order.deliveryCode}.`,
         'ORDER_ASSIGNED',
         {
           orderId,
@@ -341,12 +417,6 @@ export class OrderServiceService {
       riderId,
     };
 
-    // Only show non-expired orders
-    where.OR = [
-      { expiresAt: null },
-      { expiresAt: { gt: new Date() } },
-    ];
-
     if (query.zoneId) {
       where.pickupZoneId = query.zoneId;
     }
@@ -375,7 +445,10 @@ export class OrderServiceService {
       this.prisma.order.count({ where }),
     ]);
 
-    const formattedOrders = await this.enrichOrdersWithUsers(orders);
+    const formattedOrders = await this.enrichOrdersWithUsers(orders, {
+      hideDeliveryCode: true,
+      role: UserRole.RIDER,
+    });
 
     return buildPaginatedResponse(formattedOrders, total, page, limit);
   }
@@ -387,7 +460,7 @@ export class OrderServiceService {
   private async executeRiderPayout(
     order: any,
     riderId: string,
-    source: 'ADMIN_CONFIRMATION' | 'CUSTOMER_CONFIRMATION' = 'CUSTOMER_CONFIRMATION',
+    source: 'ADMIN_CONFIRMATION' | 'CUSTOMER_CONFIRMATION' | 'DELIVERY_CODE_VERIFIED' = 'CUSTOMER_CONFIRMATION',
   ): Promise<{ fundsReleased: boolean; riderPayout: number; payoutType: string }> {
     let riderPayoutAmount = order.riderPayout ? Number(order.riderPayout) : 0;
     let payoutType = 'PERCENTAGE';
@@ -422,7 +495,9 @@ export class OrderServiceService {
           'Earnings Released! 💰',
           source === 'ADMIN_CONFIRMATION'
             ? `Admin confirmed receipt for order ${order.id}! ₦${riderPayoutAmount.toLocaleString()} (${commissionRate}%) has been added to your wallet.`
-            : `Customer confirmed receipt for order ${order.id}! ₦${riderPayoutAmount.toLocaleString()} (${commissionRate}%) has been added to your wallet.`,
+            : source === 'DELIVERY_CODE_VERIFIED'
+              ? `Delivery code verified for order ${order.id}! ₦${riderPayoutAmount.toLocaleString()} (${commissionRate}%) has been added to your wallet.`
+              : `Customer confirmed receipt for order ${order.id}! ₦${riderPayoutAmount.toLocaleString()} (${commissionRate}%) has been added to your wallet.`,
           'PAYOUT_RECEIVED',
           { orderId: order.id, amount: String(riderPayoutAmount) },
         );
@@ -432,7 +507,9 @@ export class OrderServiceService {
         this.sendNotification(
           riderId,
           'Delivery Confirmed! ✓',
-          `${source === 'ADMIN_CONFIRMATION' ? 'Admin' : 'Customer'} confirmed receipt for order ${order.id}. Recorded toward your monthly delivery performance.`,
+          source === 'DELIVERY_CODE_VERIFIED'
+            ? `Delivery code verified for order ${order.id}. Recorded toward your monthly delivery performance.`
+            : `${source === 'ADMIN_CONFIRMATION' ? 'Admin' : 'Customer'} confirmed receipt for order ${order.id}. Recorded toward your monthly delivery performance.`,
         );
       }
 
@@ -443,7 +520,13 @@ export class OrderServiceService {
     }
   }
 
-  async updateOrderStatus(orderId: string, status: OrderStatus, userId: string, role: string) {
+  async updateOrderStatus(
+    orderId: string,
+    status: OrderStatus,
+    userId: string,
+    role: string,
+    deliveryCode?: string,
+  ) {
     const order = await this.prisma.order.findUnique({
       where: { id: orderId },
     });
@@ -461,12 +544,50 @@ export class OrderServiceService {
       throw new BadRequestException(`Cannot update order in ${order.status} status`);
     }
 
+    // Verify customer's delivery code when rider marks order as DELIVERED
+    let codeVerified = false;
+    if (status === OrderStatus.DELIVERED && role === UserRole.RIDER && order.deliveryCode) {
+      const provided = (deliveryCode || '').trim();
+      if (!provided) {
+        throw new BadRequestException(
+          'Delivery code is required. Please ask the customer or recipient for their 6-digit delivery code.',
+        );
+      }
+      if (provided !== order.deliveryCode) {
+        throw new BadRequestException(
+          'Incorrect delivery code. Please verify the 6-digit code with the customer and try again.',
+        );
+      }
+      codeVerified = true;
+    }
+
     const activeRiderId = order.riderId || (role === UserRole.RIDER ? userId : null);
 
-    // Update status only; courier earnings stay pending until customer or admin confirms receipt
+    // Release payout immediately once the rider enters a valid delivery verification code
+    let riderPayoutAmount = order.riderPayout ? Number(order.riderPayout) : 0;
+    let fundsReleased = Boolean(order.fundsReleased);
+    let payoutType = 'PERCENTAGE';
+
+    if (codeVerified && !fundsReleased && activeRiderId) {
+      const payoutResult = await this.executeRiderPayout(
+        order,
+        activeRiderId,
+        'DELIVERY_CODE_VERIFIED',
+      );
+      fundsReleased = payoutResult.fundsReleased;
+      riderPayoutAmount = payoutResult.riderPayout;
+      payoutType = payoutResult.payoutType;
+    }
+
     const updated = await this.prisma.order.update({
       where: { id: orderId },
-      data: { status },
+      data: {
+        status,
+        ...(codeVerified ? { isReceived: true, receivedAt: new Date() } : {}),
+        ...(codeVerified && fundsReleased
+          ? { fundsReleased: true, riderPayout: riderPayoutAmount }
+          : {}),
+      },
     });
 
     const riderInfo = await this.getRiderVehicleInfo(order.riderId || userId);
@@ -474,7 +595,7 @@ export class OrderServiceService {
     let description = `Order status updated to: ${status}`;
     let notifType = 'ORDER_UPDATE';
 
-    if (status === ('ARRIVED_PICKUP' as any)) {
+    if (status === OrderStatus.ARRIVED_PICKUP) {
       title = `${riderInfo.icon} Courier Arrived at Pickup`;
       description = `${riderInfo.name} has arrived at the pickup location with their ${riderInfo.vehicleLabel}.`;
       notifType = 'ORDER_ARRIVED_PICKUP';
@@ -482,13 +603,19 @@ export class OrderServiceService {
       title = `📦💨 Package Picked Up!`;
       description = `${riderInfo.name} has picked up your package using their ${riderInfo.vehicleLabel} and is in transit to your destination!`;
       notifType = 'ORDER_PICKED_UP';
-    } else if (status === ('ARRIVED_DESTINATION' as any)) {
+    } else if (status === OrderStatus.ARRIVED_DESTINATION) {
       title = `🏁 Courier Arrived at Destination`;
       description = `${riderInfo.name} has arrived at the drop-off destination with your package (${riderInfo.vehicleLabel}).`;
       notifType = 'ORDER_ARRIVED_DESTINATION';
     } else if (status === OrderStatus.DELIVERED) {
       title = `🎉 Package Delivered!`;
-      description = `Your package has been delivered by ${riderInfo.name} (${riderInfo.vehicleLabel}). Please inspect and confirm receipt in your app.`;
+      description = codeVerified
+        ? payoutType === 'MONTHLY'
+          ? `Your package has been delivered and verified with your delivery code by ${riderInfo.name} (${riderInfo.vehicleLabel}).`
+          : fundsReleased
+            ? `Your package has been delivered and verified with your delivery code by ${riderInfo.name} (${riderInfo.vehicleLabel}). ₦${riderPayoutAmount.toLocaleString()} has been released to the courier's wallet.`
+            : `Your package has been delivered and verified with your delivery code by ${riderInfo.name} (${riderInfo.vehicleLabel}).`
+        : `Your package has been delivered by ${riderInfo.name} (${riderInfo.vehicleLabel}). Please inspect and confirm receipt in your app.`;
       notifType = 'ORDER_DELIVERED';
     }
 
@@ -525,7 +652,13 @@ export class OrderServiceService {
         riderMsg = `You arrived at the destination for order #${orderId}. Deliver package to recipient.`;
       } else if (status === OrderStatus.DELIVERED) {
         riderTitle = 'Delivery Completed 🎉';
-        riderMsg = `Order #${orderId} marked as delivered! Customer will confirm receipt shortly.`;
+        riderMsg = codeVerified
+          ? payoutType === 'MONTHLY'
+            ? `Delivery code verified for order #${orderId}. Recorded under your monthly salary plan.`
+            : fundsReleased
+              ? `Delivery code verified for order #${orderId}! ₦${riderPayoutAmount.toLocaleString()} has been released to your wallet.`
+              : `Order #${orderId} delivered and code verified! Payout release is being processed.`
+          : `Order #${orderId} marked as delivered! Customer will confirm receipt shortly.`;
       }
 
       if (riderTitle) {
@@ -552,9 +685,20 @@ export class OrderServiceService {
       throw new BadRequestException('You do not own this order');
     }
 
-    if (order.status !== OrderStatus.PENDING && order.status !== OrderStatus.ASSIGNED) {
+    const cancellableStatuses: string[] = [
+      OrderStatus.PENDING,
+      OrderStatus.ASSIGNED,
+      OrderStatus.ARRIVED_PICKUP,
+    ];
+    if (!cancellableStatuses.includes(order.status)) {
       throw new BadRequestException(
-        `Cannot cancel order at this stage: current status is ${order.status}`,
+        [
+          OrderStatus.PICKED_UP,
+          OrderStatus.ARRIVED_DESTINATION,
+          OrderStatus.DELIVERED,
+        ].includes(order.status as OrderStatus)
+          ? 'This order can no longer be cancelled because the rider has already picked up the package.'
+          : `Cannot cancel order at this stage: current status is ${order.status}`,
       );
     }
 
@@ -611,6 +755,227 @@ export class OrderServiceService {
     }
 
     return updated;
+  }
+
+  // ==========================================
+  // PRICE NEGOTIATION (CUSTOMER <-> RIDER)
+  // ==========================================
+  async negotiatePrice(
+    orderId: string,
+    userId: string,
+    role: string,
+    dto: NegotiateOrderPriceDto,
+  ) {
+    const order = await this.prisma.order.findUnique({ where: { id: orderId } });
+    if (!order) {
+      throw new NotFoundException('Order not found');
+    }
+
+    const negotiableStatuses = [OrderStatus.PENDING, OrderStatus.ASSIGNED, 'ARRIVED_PICKUP'];
+    if (!negotiableStatuses.includes(order.status as any)) {
+      throw new BadRequestException(
+        `Price can only be negotiated before pickup (current status: ${order.status})`,
+      );
+    }
+
+    const isCustomer = role === UserRole.CUSTOMER && order.customerId === userId;
+    const isRider = role === UserRole.RIDER && order.riderId === userId;
+    if (!isCustomer && !isRider) {
+      throw new ForbiddenException('Only the order customer or assigned rider can negotiate price');
+    }
+
+    if (
+      (isRider && order.negotiationStatus === 'PENDING_CUSTOMER') ||
+      (isCustomer && order.negotiationStatus === 'PENDING_RIDER')
+    ) {
+      throw new BadRequestException(
+        'Please wait for the other party to accept or counter your current offer.',
+      );
+    }
+
+    const proposed = Math.round(Number(dto.proposedPrice));
+    if (!Number.isFinite(proposed) || proposed <= 0) {
+      throw new BadRequestException('Proposed price must be greater than zero');
+    }
+
+    const minFloor = Number(order.minPrice || 0);
+    if (minFloor > 0 && proposed < minFloor) {
+      throw new BadRequestException(
+        `Negotiated price (₦${proposed.toLocaleString()}) cannot be lower than the zone minimum price of ₦${minFloor.toLocaleString()}.`,
+      );
+    }
+
+    const nextStatus = isRider ? 'PENDING_CUSTOMER' : 'PENDING_RIDER';
+    const proposedBy = isRider ? 'RIDER' : 'CUSTOMER';
+    const note = dto.note?.trim() || null;
+
+    const updated = await this.prisma.order.update({
+      where: { id: orderId },
+      data: {
+        negotiatedPrice: proposed,
+        negotiationStatus: nextStatus,
+        proposedBy,
+        negotiationNote: note,
+      },
+    });
+
+    await this.prisma.orderEvent.create({
+      data: {
+        orderId,
+        status: 'PRICE_NEGOTIATION',
+        description: `${isRider ? 'Courier' : 'Customer'} proposed a delivery price of ₦${proposed.toLocaleString()}${note ? ` (${note})` : ''}.`,
+      },
+    });
+
+    const targetUserId = isRider ? order.customerId : order.riderId;
+    if (targetUserId) {
+      this.sendNotification(
+        targetUserId,
+        'New Price Offer 💬',
+        `${isRider ? 'Your courier' : 'The customer'} proposed ₦${proposed.toLocaleString()} for order #${orderId}. Open the order to accept or counter.`,
+        'PRICE_NEGOTIATION',
+        { orderId, proposedPrice: String(proposed) },
+      );
+    }
+
+    const [enriched] = await this.enrichOrdersWithUsers([updated], {
+      hideDeliveryCode: role === UserRole.RIDER,
+      role,
+    });
+    return enriched;
+  }
+
+  async respondToNegotiation(
+    orderId: string,
+    userId: string,
+    role: string,
+    dto: RespondNegotiationDto,
+  ) {
+    const order = await this.prisma.order.findUnique({ where: { id: orderId } });
+    if (!order) {
+      throw new NotFoundException('Order not found');
+    }
+
+    if (
+      !['PENDING_CUSTOMER', 'PENDING_RIDER'].includes(order.negotiationStatus) ||
+      order.negotiatedPrice === null
+    ) {
+      throw new BadRequestException('There is no active price offer to respond to');
+    }
+
+    const isAdmin = isRoleAdmin(role);
+    const expectsCustomer = order.negotiationStatus === 'PENDING_CUSTOMER';
+    const isValidResponder =
+      isAdmin ||
+      (expectsCustomer && role === UserRole.CUSTOMER && order.customerId === userId) ||
+      (!expectsCustomer && role === UserRole.RIDER && order.riderId === userId);
+
+    if (!isValidResponder) {
+      throw new ForbiddenException('You cannot respond to your own price offer');
+    }
+
+    const oldAmount = Number(order.amount);
+    const newAmount = Number(order.negotiatedPrice);
+
+    if (dto.action === 'REJECT') {
+      const updated = await this.prisma.order.update({
+        where: { id: orderId },
+        data: { negotiationStatus: 'REJECTED' },
+      });
+
+      await this.prisma.orderEvent.create({
+        data: {
+          orderId,
+          status: 'PRICE_REJECTED',
+          description: `${expectsCustomer ? 'Customer' : 'Courier'} declined the proposed price of ₦${newAmount.toLocaleString()}. Price remains ₦${oldAmount.toLocaleString()}.`,
+        },
+      });
+
+      const proposerId = expectsCustomer ? order.riderId : order.customerId;
+      if (proposerId) {
+        this.sendNotification(
+          proposerId,
+          'Price Offer Declined',
+          `Your proposed price of ₦${newAmount.toLocaleString()} for order #${orderId} was declined.`,
+          'PRICE_NEGOTIATION',
+          { orderId },
+        );
+      }
+
+      const [enriched] = await this.enrichOrdersWithUsers([updated], {
+        hideDeliveryCode: role === UserRole.RIDER,
+        role,
+      });
+      return enriched;
+    }
+
+    // ACCEPT: Adjust customer wallet for any difference between oldAmount and newAmount
+    const diff = newAmount - oldAmount;
+    const walletServiceUrl = process.env.WALLET_SERVICE_URL || 'http://localhost:3002';
+
+    if (diff > 0) {
+      try {
+        await firstValueFrom(
+          this.httpService.post(`${walletServiceUrl}/wallets/deduct`, {
+            userId: order.customerId,
+            amount: diff,
+            reference: `neg_add_${order.id}_${Date.now()}`,
+          }),
+        );
+      } catch (err: any) {
+        const msg = err?.response?.data?.message || err?.message || 'Insufficient wallet balance';
+        throw new BadRequestException(
+          `Cannot accept higher price (₦${diff.toLocaleString()} additional required): ${msg}`,
+        );
+      }
+    } else if (diff < 0) {
+      try {
+        await firstValueFrom(
+          this.httpService.post(`${walletServiceUrl}/wallets/refund`, {
+            userId: order.customerId,
+            amount: Math.abs(diff),
+            reference: `neg_ref_${order.id}_${Date.now()}`,
+          }),
+        );
+      } catch (err: any) {
+        throw new InternalServerErrorException(
+          `Failed to refund price difference to customer wallet: ${err?.message || err}`,
+        );
+      }
+    }
+
+    const updated = await this.prisma.order.update({
+      where: { id: orderId },
+      data: {
+        amount: newAmount,
+        negotiationStatus: 'ACCEPTED',
+      },
+    });
+
+    await this.prisma.orderEvent.create({
+      data: {
+        orderId,
+        status: 'PRICE_AGREED',
+        description: `Price agreed at ₦${newAmount.toLocaleString()} (was ₦${oldAmount.toLocaleString()}).`,
+      },
+    });
+
+    const counterpartyId = expectsCustomer ? order.riderId : order.customerId;
+    if (counterpartyId) {
+      this.sendNotification(
+        counterpartyId,
+        'Price Agreed! 🤝',
+        `Order #${orderId} delivery price has been agreed at ₦${newAmount.toLocaleString()}.`,
+        'PRICE_AGREED',
+        { orderId, amount: String(newAmount) },
+      );
+    }
+
+    const [enriched] = await this.enrichOrdersWithUsers([updated], {
+      hideDeliveryCode: role === UserRole.RIDER,
+      role,
+    });
+    return enriched;
   }
 
   async confirmReceipt(orderId: string, userId: string, role: string) {
@@ -765,12 +1130,279 @@ export class OrderServiceService {
       this.prisma.order.count({ where }),
     ]);
 
-    const formattedOrders = await this.enrichOrdersWithUsers(orders);
+    const formattedOrders = await this.enrichOrdersWithUsers(orders, {
+      hideDeliveryCode: role === UserRole.RIDER,
+      role,
+    });
 
     return buildPaginatedResponse(formattedOrders, total, page, limit);
   }
 
-  async getOrderDetails(orderId: string) {
+  async updateDropOffPreference(
+    orderId: string,
+    userId: string,
+    role: string,
+    dto: UpdateDropOffPreferenceDto,
+  ) {
+    const order = await this.prisma.order.findUnique({ where: { id: orderId } });
+    if (!order) {
+      throw new NotFoundException('Order not found');
+    }
+    if (!isRoleAdmin(role) && order.customerId !== userId) {
+      throw new ForbiddenException('Only the customer who placed this order or an admin can update drop-off preferences');
+    }
+    if (order.status === OrderStatus.DELIVERED || order.status === OrderStatus.CANCELLED) {
+      throw new BadRequestException(`Cannot update drop-off preferences when order is ${order.status}`);
+    }
+
+    const updateData: any = {};
+    if (dto.unreachableAction !== undefined) {
+      updateData.unreachableAction = dto.unreachableAction;
+    }
+    if (dto.customDropOffPartner !== undefined) {
+      const normalized = this.normalizeCustomPartner(dto.customDropOffPartner);
+      updateData.customDropOffPartner = normalized ? normalized : Prisma.DbNull;
+    }
+    if (dto.removedDropOffPartnerIds !== undefined) {
+      updateData.removedDropOffPartnerIds = Array.from(
+        new Set(dto.removedDropOffPartnerIds.map((id) => String(id).trim()).filter(Boolean)),
+      );
+    }
+
+    await this.prisma.order.update({
+      where: { id: orderId },
+      data: updateData,
+    });
+
+    const nextAction =
+      dto.unreachableAction || order.unreachableAction || UnreachableAction.RETURN_TO_SENDER;
+    const actionLabel =
+      nextAction === UnreachableAction.THIRD_PARTY_DROP_OFF
+        ? 'Third-party drop-off'
+        : 'Return to sender';
+
+    await this.prisma.orderEvent.create({
+      data: {
+        orderId,
+        status: 'DROP_OFF_PREFERENCE_UPDATED',
+        description: `Unreachable-recipient instruction updated to: ${actionLabel}`,
+      },
+    });
+
+    if (order.riderId) {
+      this.sendNotification(
+        order.riderId,
+        '📋 Drop-Off Instruction Updated',
+        `Customer updated unreachable-recipient preference on ${orderId} to "${actionLabel}".`,
+        'ORDER_DROP_OFF_UPDATED',
+        { orderId },
+      );
+    }
+
+    return this.getOrderDetails(orderId, role);
+  }
+
+  async startArrivalWait(orderId: string, userId: string, role: string) {
+    const order = await this.prisma.order.findUnique({ where: { id: orderId } });
+    if (!order) {
+      throw new NotFoundException('Order not found');
+    }
+    if (!isRoleAdmin(role) && order.riderId !== userId) {
+      throw new ForbiddenException('Only the assigned rider or an admin can start the arrival wait countdown');
+    }
+    if (order.status === OrderStatus.DELIVERED || order.status === OrderStatus.CANCELLED) {
+      throw new BadRequestException(`Cannot start arrival wait when order is ${order.status}`);
+    }
+    if (
+      order.status !== OrderStatus.PICKED_UP &&
+      order.status !== OrderStatus.ARRIVED_DESTINATION
+    ) {
+      throw new BadRequestException('Package must be picked up or arrived at destination before starting wait countdown');
+    }
+
+    if (order.riderArrivedAt) {
+      return this.getOrderDetails(orderId, role);
+    }
+
+    const waitMinutes = Number(order.dropOffWaitMinutes) || (await this.getConfiguredWaitMinutes());
+    const nextStatus =
+      order.status === OrderStatus.PICKED_UP ? OrderStatus.ARRIVED_DESTINATION : order.status;
+
+    await this.prisma.order.update({
+      where: { id: orderId },
+      data: {
+        riderArrivedAt: new Date(),
+        status: nextStatus,
+      },
+    });
+
+    await this.prisma.orderEvent.create({
+      data: {
+        orderId,
+        status: 'ARRIVAL_WAIT_STARTED',
+        description: `Rider started ${waitMinutes}-minute wait countdown at destination (recipient unreachable).`,
+      },
+    });
+
+    this.sendNotification(
+      order.customerId,
+      '⏳ Rider Waiting at Destination',
+      `Your rider arrived with order ${orderId} and started the ${waitMinutes}-minute wait timer because the recipient could not be reached.`,
+      'ORDER_ARRIVAL_WAIT_STARTED',
+      { orderId },
+    );
+
+    return this.getOrderDetails(orderId, role);
+  }
+
+  /**
+   * Validates and optionally uploads evidence photo to Cloudinary when configured
+   * via CLOUDINARY_CLOUD_NAME + (CLOUDINARY_API_KEY & CLOUDINARY_API_SECRET or CLOUDINARY_UPLOAD_PRESET).
+   * Falls back to persisting the validated URL or compressed image payload until Cloudinary is configured.
+   */
+  private async resolveEvidenceUrl(rawInput: string, folder: string): Promise<string> {
+    const trimmed = String(rawInput || '').trim();
+    const isHttpUrl = /^https?:\/\/.+/i.test(trimmed);
+    const isImageDataUrl = /^data:image\/(png|jpe?g|webp|gif|heic|heif);base64,[a-z0-9+/=]+$/i.test(
+      trimmed,
+    );
+
+    if (!isHttpUrl && !isImageDataUrl) {
+      throw new BadRequestException(
+        'Evidence image must be a valid HTTP(S) URL or base64 image payload.',
+      );
+    }
+
+    if (isHttpUrl) {
+      return trimmed;
+    }
+
+    let cloudName = process.env.CLOUDINARY_CLOUD_NAME?.trim();
+    let apiKey = process.env.CLOUDINARY_API_KEY?.trim();
+    let apiSecret = process.env.CLOUDINARY_API_SECRET?.trim();
+    const uploadPreset = process.env.CLOUDINARY_UPLOAD_PRESET?.trim();
+    const cloudinaryUrl = process.env.CLOUDINARY_URL?.trim();
+
+    if ((!cloudName || !apiKey || !apiSecret) && cloudinaryUrl) {
+      try {
+        const parsed = new URL(cloudinaryUrl);
+        if (parsed.protocol === 'cloudinary:') {
+          cloudName = cloudName || parsed.hostname;
+          apiKey = apiKey || decodeURIComponent(parsed.username);
+          apiSecret = apiSecret || decodeURIComponent(parsed.password);
+        }
+      } catch {
+        // Ignore malformed CLOUDINARY_URL
+      }
+    }
+
+    if (cloudName && apiKey && apiSecret) {
+      try {
+        const timestamp = Math.floor(Date.now() / 1000);
+        const signatureBase = `folder=${folder}&timestamp=${timestamp}${apiSecret}`;
+        const signature = createHash('sha1').update(signatureBase).digest('hex');
+
+        const res = await firstValueFrom(
+          this.httpService.post(`https://api.cloudinary.com/v1_1/${cloudName}/image/upload`, {
+            file: trimmed,
+            folder,
+            timestamp,
+            api_key: apiKey,
+            signature,
+          }),
+        );
+        if (res.data?.secure_url) {
+          return res.data.secure_url;
+        }
+      } catch (err: any) {
+        const msg = err?.response?.data?.error?.message || err?.message || 'Cloudinary upload failed';
+        throw new BadRequestException(`Failed to upload evidence image to Cloudinary: ${msg}`);
+      }
+    } else if (cloudName && uploadPreset) {
+      try {
+        const res = await firstValueFrom(
+          this.httpService.post(`https://api.cloudinary.com/v1_1/${cloudName}/image/upload`, {
+            file: trimmed,
+            folder,
+            upload_preset: uploadPreset,
+          }),
+        );
+        if (res.data?.secure_url) {
+          return res.data.secure_url;
+        }
+      } catch (err: any) {
+        const msg = err?.response?.data?.error?.message || err?.message || 'Cloudinary upload failed';
+        throw new BadRequestException(`Failed to upload evidence image to Cloudinary: ${msg}`);
+      }
+    }
+
+    return trimmed;
+  }
+
+  async uploadOrderProof(
+    orderId: string,
+    userId: string,
+    role: string,
+    dto: UpdateOrderProofDto,
+  ) {
+    const order = await this.prisma.order.findUnique({ where: { id: orderId } });
+    if (!order) {
+      throw new NotFoundException('Order not found');
+    }
+    if (!isRoleAdmin(role) && order.riderId !== userId) {
+      throw new ForbiddenException('Only the assigned rider or an admin can upload order evidence');
+    }
+    if (order.status === OrderStatus.CANCELLED) {
+      throw new BadRequestException('Cannot upload evidence for a cancelled order');
+    }
+    if (!dto.pickupProofUrl && !dto.deliveryProofUrl) {
+      throw new BadRequestException('Provide pickupProofUrl or deliveryProofUrl');
+    }
+
+    const updateData: any = {};
+    const eventCreates: Array<{ status: string; description: string }> = [];
+
+    if (dto.pickupProofUrl) {
+      updateData.pickupProofUrl = await this.resolveEvidenceUrl(
+        dto.pickupProofUrl,
+        'pickam/pickup-evidence',
+      );
+      eventCreates.push({
+        status: 'PICKUP_EVIDENCE_UPLOADED',
+        description: 'Rider captured item evidence photo during pickup.',
+      });
+    }
+
+    if (dto.deliveryProofUrl) {
+      updateData.deliveryProofUrl = await this.resolveEvidenceUrl(
+        dto.deliveryProofUrl,
+        'pickam/delivery-evidence',
+      );
+      eventCreates.push({
+        status: 'DELIVERY_EVIDENCE_UPLOADED',
+        description: 'Rider uploaded delivery handover evidence photo.',
+      });
+    }
+
+    await this.prisma.order.update({
+      where: { id: orderId },
+      data: updateData,
+    });
+
+    for (const evt of eventCreates) {
+      await this.prisma.orderEvent.create({
+        data: {
+          orderId,
+          status: evt.status,
+          description: evt.description,
+        },
+      });
+    }
+
+    return this.getOrderDetails(orderId, role);
+  }
+
+  async getOrderDetails(orderId: string, role?: string) {
     const order = await this.prisma.order.findUnique({
       where: { id: orderId },
     });
@@ -779,7 +1411,10 @@ export class OrderServiceService {
       throw new NotFoundException('Order not found');
     }
 
-    const [enrichedOrder] = await this.enrichOrdersWithUsers([order]);
+    const [enrichedOrder] = await this.enrichOrdersWithUsers([order], {
+      hideDeliveryCode: role === UserRole.RIDER,
+      role,
+    });
 
     const rawEvents = await this.prisma.orderEvent.findMany({
       where: { orderId },
@@ -796,12 +1431,20 @@ export class OrderServiceService {
         label = descLower.includes('accepted') ? 'Courier Accepted' : 'Courier Assigned';
       } else if (e.status === 'ACCEPTED') {
         label = 'Courier Accepted';
-      } else if (e.status === 'ARRIVED_PICKUP') {
+      } else if (e.status === OrderStatus.ARRIVED_PICKUP) {
         label = 'Arrived at Pickup';
       } else if (e.status === OrderStatus.PICKED_UP) {
         label = 'Package Picked Up';
-      } else if (e.status === 'ARRIVED_DESTINATION') {
+      } else if (e.status === OrderStatus.ARRIVED_DESTINATION) {
         label = 'Arrived at Destination';
+      } else if (e.status === 'ARRIVAL_WAIT_STARTED') {
+        label = 'Waiting Countdown Started';
+      } else if (e.status === 'DROP_OFF_PREFERENCE_UPDATED') {
+        label = 'Drop-Off Preference Updated';
+      } else if (e.status === 'PICKUP_EVIDENCE_UPLOADED') {
+        label = 'Pickup Evidence Uploaded';
+      } else if (e.status === 'DELIVERY_EVIDENCE_UPLOADED') {
+        label = 'Delivery Evidence Uploaded';
       } else if (e.status === OrderStatus.DELIVERED) {
         label = (descLower.includes('confirmed') || descLower.includes('received'))
           ? 'Receipt Confirmed'
@@ -818,42 +1461,8 @@ export class OrderServiceService {
       };
     });
 
-    let emergencyDropOffPartners: any[] = [];
-    let destinationLandmark: any = null;
-    let pickupLandmark: any = null;
-
-    if (order.destinationLandmarkId) {
-      try {
-        destinationLandmark = await this.prisma.landmark.findUnique({
-          where: { id: order.destinationLandmarkId },
-        });
-        emergencyDropOffPartners = await this.prisma.dropOffPartner.findMany({
-          where: {
-            landmarkId: order.destinationLandmarkId,
-            status: 'ACTIVE',
-          },
-          orderBy: { name: 'asc' },
-        });
-      } catch (e) {
-        console.warn('Could not fetch destination landmark dropoff partners', e);
-      }
-    }
-
-    if (order.pickupLandmarkId) {
-      try {
-        pickupLandmark = await this.prisma.landmark.findUnique({
-          where: { id: order.pickupLandmarkId },
-        });
-      } catch (e) {
-        // ignore
-      }
-    }
-
     return {
       ...enrichedOrder,
-      pickupLandmark,
-      destinationLandmark,
-      emergencyDropOffPartners,
       events,
     };
   }
@@ -861,7 +1470,10 @@ export class OrderServiceService {
   /**
    * Helper method to batch-enrich orders with customer and rider profile details from user_schema
    */
-  private async enrichOrdersWithUsers(orders: any[]) {
+  private async enrichOrdersWithUsers(
+    orders: any[],
+    options: { hideDeliveryCode?: boolean; role?: string } = {},
+  ) {
     if (!orders || orders.length === 0) return [];
 
     const customerIds = Array.from(new Set(orders.map((o) => o.customerId).filter(Boolean)));
@@ -910,6 +1522,45 @@ export class OrderServiceService {
       riderProfiles.map((rp) => [rp.userId, rp]),
     );
 
+    const orderIds = orders.map((o) => o.id).filter(Boolean);
+    const pickupLandmarkIds = orders.map((o) => o.pickupLandmarkId).filter(Boolean);
+    const destLandmarkIds = orders.map((o) => o.destinationLandmarkId).filter(Boolean);
+    const landmarkIds = Array.from(new Set([...pickupLandmarkIds, ...destLandmarkIds]));
+    const uniqueDestLandmarkIds = Array.from(new Set(destLandmarkIds));
+
+    const [landmarks, dropOffPartners, acceptedEvents] = await Promise.all([
+      landmarkIds.length > 0
+        ? this.prisma.landmark.findMany({ where: { id: { in: landmarkIds } } })
+        : Promise.resolve([]),
+      uniqueDestLandmarkIds.length > 0
+        ? this.prisma.dropOffPartner.findMany({
+            where: { landmarkId: { in: uniqueDestLandmarkIds }, status: 'ACTIVE' },
+            orderBy: { name: 'asc' },
+          })
+        : Promise.resolve([]),
+      orderIds.length > 0
+        ? this.prisma.orderEvent.findMany({
+            where: { orderId: { in: orderIds }, status: 'ACCEPTED' },
+            select: { orderId: true },
+          })
+        : Promise.resolve([]),
+    ]);
+
+    const acceptedOrderIds = new Set(acceptedEvents.map((e: any) => e.orderId));
+
+    const landmarkMap = new Map<string, any>(
+      landmarks.map((l) => [l.id, l] as const),
+    );
+    const partnersByLandmark = new Map<string, any[]>();
+    for (const p of dropOffPartners) {
+      const list = partnersByLandmark.get(p.landmarkId) || [];
+      list.push(p);
+      partnersByLandmark.set(p.landmarkId, list);
+    }
+
+    const isRiderView = options.role === UserRole.RIDER || Boolean(options.hideDeliveryCode);
+    const nowMs = Date.now();
+
     return orders.map((o) => {
       const riderObj = o.riderId ? userMap.get(o.riderId) || null : null;
       const customerObj = o.customerId ? userMap.get(o.customerId) || null : null;
@@ -933,9 +1584,86 @@ export class OrderServiceService {
           }
         : null;
 
+      const unreachableAction =
+        o.unreachableAction === UnreachableAction.THIRD_PARTY_DROP_OFF
+          ? UnreachableAction.THIRD_PARTY_DROP_OFF
+          : UnreachableAction.RETURN_TO_SENDER;
+      const dropOffWaitMinutes = Number(o.dropOffWaitMinutes) || 5;
+      const riderArrivedAtIso = o.riderArrivedAt ? new Date(o.riderArrivedAt).toISOString() : null;
+      const dropOffUnlocked = Boolean(
+        riderArrivedAtIso &&
+          nowMs >= new Date(riderArrivedAtIso).getTime() + dropOffWaitMinutes * 60 * 1000,
+      );
+      const removedDropOffPartnerIds: string[] = Array.isArray(o.removedDropOffPartnerIds)
+        ? o.removedDropOffPartnerIds
+        : [];
+      const customPartner = this.normalizeCustomPartner(o.customDropOffPartner);
+
+      const landmarkPartners = o.destinationLandmarkId
+        ? partnersByLandmark.get(o.destinationLandmarkId) || []
+        : [];
+      const filteredLandmarkPartners = landmarkPartners.filter(
+        (p) => !removedDropOffPartnerIds.includes(p.id),
+      );
+      const combinedApprovedPartners = [
+        ...(customPartner
+          ? [
+              {
+                id: `custom-${o.id}`,
+                landmarkId: o.destinationLandmarkId || '',
+                name: customPartner.name,
+                phone: customPartner.phone,
+                address: customPartner.address,
+                notes: customPartner.notes,
+                status: 'ACTIVE',
+                isCustom: true,
+              },
+            ]
+          : []),
+        ...filteredLandmarkPartners.map((p) => ({ ...p, isCustom: false })),
+      ];
+
+      const emergencyDropOffPartners =
+        unreachableAction === UnreachableAction.THIRD_PARTY_DROP_OFF &&
+        (!isRiderView || dropOffUnlocked)
+          ? combinedApprovedPartners
+          : [];
+
+      const { deliveryCode, ...orderWithoutCode } = o;
+      const riderAccepted =
+        acceptedOrderIds.has(o.id) ||
+        [
+          OrderStatus.ARRIVED_PICKUP,
+          OrderStatus.PICKED_UP,
+          OrderStatus.ARRIVED_DESTINATION,
+          OrderStatus.DELIVERED,
+        ].includes(String(o.status).toUpperCase() as OrderStatus);
+      const isAdminView = isRoleAdmin(options.role || '');
+      const shouldHideCode = Boolean(options.hideDeliveryCode) || (!isAdminView && !riderAccepted);
+
       return {
-        ...o,
+        ...(shouldHideCode ? orderWithoutCode : o),
+        riderAccepted,
         amount: Number(o.amount),
+        minPrice: o.minPrice !== null && o.minPrice !== undefined ? Number(o.minPrice) : 0,
+        negotiatedPrice:
+          o.negotiatedPrice !== null && o.negotiatedPrice !== undefined
+            ? Number(o.negotiatedPrice)
+            : null,
+        unreachableAction,
+        dropOffWaitMinutes,
+        riderArrivedAt: riderArrivedAtIso,
+        dropOffUnlocked,
+        customDropOffPartner: customPartner,
+        removedDropOffPartnerIds,
+        pickupProofUrl: o.pickupProofUrl ?? null,
+        deliveryProofUrl: o.deliveryProofUrl ?? null,
+        allLandmarkDropOffPartners: isRiderView ? [] : landmarkPartners,
+        emergencyDropOffPartners,
+        pickupLandmark: o.pickupLandmarkId ? landmarkMap.get(o.pickupLandmarkId) || null : null,
+        destinationLandmark: o.destinationLandmarkId
+          ? landmarkMap.get(o.destinationLandmarkId) || null
+          : null,
         vehicleType,
         vehiclePlate,
         customer: customerObj,
@@ -944,6 +1672,7 @@ export class OrderServiceService {
         riderPhone: o.riderPhone || riderObj?.phoneNumber || null,
         customerName: o.customerName || customerName,
         customerPhone: o.customerPhone || customerObj?.phoneNumber || null,
+        customerEmail: customerObj?.email || null,
       };
     });
   }
@@ -1033,6 +1762,11 @@ export class OrderServiceService {
     } catch (err: any) {
       console.warn(`Failed to dispatch notification: ${err.message}`);
     }
+  }
+
+  // Generate 6-digit delivery handover verification code
+  private generateDeliveryCode(): string {
+    return Math.floor(100000 + Math.random() * 900000).toString();
   }
 
   // Generate short, clean, human-friendly tracking code (e.g. PK-849201 or PK-7B9X2M)

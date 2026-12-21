@@ -18,6 +18,7 @@ import {
   CreatePricingMatrixDto,
   CreateDropOffPartnerDto,
   UpdateDropOffPartnerDto,
+  UpdateDropOffSettingsDto,
 } from './dto/admin.dto';
 import { AuthGuard, RolesGuard } from 'libs/guards';
 import { Public, Roles } from 'libs/decorators';
@@ -266,6 +267,22 @@ export class AdminServiceController {
   @ApiOperation({ summary: 'Delete an emergency drop-off partner (Admin only)' })
   async deleteDropOffPartner(@Param('id') id: string) {
     return this.adminService.deleteDropOffPartner(id);
+  }
+
+  @Public()
+  @Get('settings/drop-off')
+  @ApiOperation({ summary: 'Get configured rider arrival wait countdown minutes (Public)' })
+  async getDropOffSettings() {
+    return this.adminService.getDropOffSettings();
+  }
+
+  @Put('settings/drop-off')
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Update rider arrival wait countdown minutes (Admin only)' })
+  async updateDropOffSettings(@Body() dto: UpdateDropOffSettingsDto) {
+    return this.adminService.updateDropOffSettings(dto);
   }
 
   // ==========================================

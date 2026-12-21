@@ -9,6 +9,7 @@ import {
   CreatePricingMatrixDto,
   CreateDropOffPartnerDto,
   UpdateDropOffPartnerDto,
+  UpdateDropOffSettingsDto,
 } from './dto/admin.dto';
 import { PaginationQueryDto, buildPaginatedResponse } from 'libs/common';
 import { UserRole, OrderStatus, SYSTEM_ROLES, RoleInfo } from 'libs/constants';
@@ -122,11 +123,19 @@ export class AdminServiceService {
         throw new NotFoundException(`State ${dto.stateId} not found`);
       }
     }
+    const minPrice = dto.minPrice !== undefined ? Number(dto.minPrice) : 0;
+    if (minPrice < 0) {
+      throw new BadRequestException('Minimum price cannot be negative');
+    }
+    if (minPrice > Number(dto.basePrice)) {
+      throw new BadRequestException('Minimum price cannot exceed zone base price');
+    }
     return this.prisma.zone.create({
       data: {
         name: dto.name,
         stateId: dto.stateId || null,
         basePrice: dto.basePrice,
+        minPrice,
         status: dto.status || 'ACTIVE',
       },
       include: { state: true },
@@ -144,12 +153,21 @@ export class AdminServiceService {
         throw new NotFoundException(`State ${dto.stateId} not found`);
       }
     }
+    const nextBase = dto.basePrice !== undefined ? Number(dto.basePrice) : Number(existing.basePrice);
+    const nextMin = dto.minPrice !== undefined ? Number(dto.minPrice) : Number(existing.minPrice);
+    if (nextMin < 0) {
+      throw new BadRequestException('Minimum price cannot be negative');
+    }
+    if (nextMin > nextBase) {
+      throw new BadRequestException('Minimum price cannot exceed zone base price');
+    }
     return this.prisma.zone.update({
       where: { id },
       data: {
         name: dto.name,
         stateId: dto.stateId,
         basePrice: dto.basePrice,
+        ...(dto.minPrice !== undefined ? { minPrice: dto.minPrice } : {}),
         status: dto.status,
       },
       include: { state: true },
@@ -259,6 +277,7 @@ export class AdminServiceService {
         fromZoneId: dto.fromZoneId,
         toZoneId: dto.toZoneId,
         price: dto.price,
+        ...(dto.minPrice !== undefined ? { minPrice: dto.minPrice } : {}),
         status: dto.status || 'ACTIVE',
       },
     });
@@ -287,6 +306,7 @@ export class AdminServiceService {
         ...(dto.fromZoneId && { fromZoneId: dto.fromZoneId }),
         ...(dto.toZoneId && { toZoneId: dto.toZoneId }),
         ...(dto.price !== undefined && { price: dto.price }),
+        ...(dto.minPrice !== undefined && { minPrice: dto.minPrice }),
         ...(dto.status && { status: dto.status }),
       },
     });
@@ -311,6 +331,7 @@ export class AdminServiceService {
     return {
       id: matrix.id,
       price: Number(matrix.price),
+      minPrice: matrix.minPrice !== null && matrix.minPrice !== undefined ? Number(matrix.minPrice) : null,
       status: matrix.status,
       createdAt: matrix.createdAt,
       updatedAt: matrix.updatedAt,
@@ -360,6 +381,7 @@ export class AdminServiceService {
     const formattedMatrices = matrices.map((m) => ({
       id: m.id,
       price: Number(m.price),
+      minPrice: m.minPrice !== null && m.minPrice !== undefined ? Number(m.minPrice) : null,
       status: m.status,
       createdAt: m.createdAt,
       updatedAt: m.updatedAt,
@@ -421,9 +443,10 @@ export class AdminServiceService {
       throw new NotFoundException('Destination zone not found');
     }
 
-    // 1. Same-zone delivery -> returns zone basePrice
+    // 1. Same-zone delivery -> zone basePrice is the minimum allowed route price
     if (pickupZoneId === destinationZoneId) {
       const price = Number(fromZone.basePrice);
+      const minPrice = price;
       return {
         ...(fromLandmarkId && { fromLandmarkId }),
         ...(toLandmarkId && { toLandmarkId }),
@@ -433,6 +456,7 @@ export class AdminServiceService {
         toZoneName: toZone.name,
         price,
         amount: price,
+        minPrice,
         type: 'SAME_ZONE',
       };
     }
@@ -464,6 +488,7 @@ export class AdminServiceService {
     }
 
     const price = Number(matrix.price);
+    const minPrice = price;
     return {
       ...(fromLandmarkId && { fromLandmarkId }),
       ...(toLandmarkId && { toLandmarkId }),
@@ -473,6 +498,7 @@ export class AdminServiceService {
       toZoneName: toZone.name,
       price,
       amount: price,
+      minPrice,
       type: 'ZONE_TO_ZONE',
     };
   }
@@ -748,21 +774,21 @@ export class AdminServiceService {
     if (stateCode) {
       matchedState = await this.prisma.state.findFirst({
         where: { code: { equals: stateCode, mode: 'insensitive' } },
-        include: { zones: { where: { status: 'ACTIVE' }, select: { id: true, name: true, basePrice: true, status: true } } },
+        include: { zones: { where: { status: 'ACTIVE' }, select: { id: true, name: true, basePrice: true, minPrice: true, status: true } } },
       });
     }
 
     if (!matchedState && cleanStateName) {
       matchedState = await this.prisma.state.findFirst({
         where: { name: { equals: cleanStateName, mode: 'insensitive' } },
-        include: { zones: { where: { status: 'ACTIVE' }, select: { id: true, name: true, basePrice: true, status: true } } },
+        include: { zones: { where: { status: 'ACTIVE' }, select: { id: true, name: true, basePrice: true, minPrice: true, status: true } } },
       });
     }
 
     if (!matchedState && cleanStateName) {
       matchedState = await this.prisma.state.findFirst({
         where: { name: { contains: cleanStateName, mode: 'insensitive' } },
-        include: { zones: { where: { status: 'ACTIVE' }, select: { id: true, name: true, basePrice: true, status: true } } },
+        include: { zones: { where: { status: 'ACTIVE' }, select: { id: true, name: true, basePrice: true, minPrice: true, status: true } } },
       });
     }
 
@@ -790,6 +816,7 @@ export class AdminServiceService {
             zones: matchedState.zones.map((z: any) => ({
               ...z,
               basePrice: Number(z.basePrice),
+              minPrice: Number(z.minPrice || 0),
             })),
           }
         : null,
@@ -844,6 +871,7 @@ export class AdminServiceService {
       name: z.name,
       stateId: z.stateId,
       basePrice: Number(z.basePrice),
+      minPrice: Number(z.minPrice || 0),
       status: z.status,
       landmarksCount: z._count.landmarks,
       createdAt: z.createdAt,
@@ -909,6 +937,7 @@ export class AdminServiceService {
         id: matchedZone.id,
         name: matchedZone.name,
         basePrice: Number(matchedZone.basePrice),
+        minPrice: Number(matchedZone.minPrice || 0),
         status: matchedZone.status,
         state: matchedZone.state,
       },
@@ -1005,6 +1034,44 @@ export class AdminServiceService {
       orderBy: { name: 'asc' },
     });
     return partners;
+  }
+
+  // ==========================================
+  // PLATFORM DROP-OFF SETTINGS
+  // ==========================================
+  async getDropOffSettings() {
+    const fallback = Math.min(60, Math.max(1, Number(process.env.DROP_OFF_WAIT_MINUTES) || 5));
+    const setting = await this.prisma.platformSetting.findUnique({
+      where: { key: 'DROP_OFF_WAIT_MINUTES' },
+    });
+    const parsed = setting ? Number(setting.value) : NaN;
+    const dropOffWaitMinutes =
+      Number.isFinite(parsed) && parsed >= 1 && parsed <= 60 ? Math.round(parsed) : fallback;
+    return {
+      dropOffWaitMinutes,
+      updatedAt: setting?.updatedAt || null,
+    };
+  }
+
+  async updateDropOffSettings(dto: UpdateDropOffSettingsDto) {
+    const minutes = Math.round(Number(dto.dropOffWaitMinutes));
+    if (!Number.isFinite(minutes) || minutes < 1 || minutes > 60) {
+      throw new BadRequestException('dropOffWaitMinutes must be between 1 and 60');
+    }
+    const saved = await this.prisma.platformSetting.upsert({
+      where: { key: 'DROP_OFF_WAIT_MINUTES' },
+      create: {
+        key: 'DROP_OFF_WAIT_MINUTES',
+        value: String(minutes),
+      },
+      update: {
+        value: String(minutes),
+      },
+    });
+    return {
+      dropOffWaitMinutes: Number(saved.value),
+      updatedAt: saved.updatedAt,
+    };
   }
 
   // ==========================================

@@ -1,7 +1,7 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsEmail, IsString, MinLength, IsEnum, IsOptional, IsNumber, IsNotEmpty, IsArray, IsBoolean, IsObject, IsIn } from 'class-validator';
+import { IsEmail, IsString, MinLength, IsEnum, IsOptional, IsNumber, IsNotEmpty, IsArray, IsBoolean, IsObject, IsIn, ValidateNested, ValidateIf, Min, Max } from 'class-validator';
 import { Type } from 'class-transformer';
-import { UserRole, OrderStatus, RiderStatus, AdminPrivilege, AdminRole } from 'libs/constants';
+import { UserRole, OrderStatus, RiderStatus, AdminPrivilege, AdminRole, UnreachableAction } from 'libs/constants';
 
 
 // ==========================================
@@ -387,6 +387,28 @@ export class SendEmailNotificationDto {
 // ==========================================
 // ORDER SERVICE DTOs
 // ==========================================
+export class CustomDropOffPartnerDto {
+  @ApiProperty({ example: 'Chioma Okafor' })
+  @IsString()
+  @IsNotEmpty()
+  name: string;
+
+  @ApiProperty({ example: '+2348012345678' })
+  @IsString()
+  @IsNotEmpty()
+  phone: string;
+
+  @ApiProperty({ example: 'Shop 12, Independence Layout' })
+  @IsString()
+  @IsNotEmpty()
+  address: string;
+
+  @ApiProperty({ example: 'Ask for reception desk', required: false })
+  @IsString()
+  @IsOptional()
+  notes?: string;
+}
+
 export class CreateOrderDto {
   @ApiProperty({ example: '123 Pickup St, Ikeja' })
   @IsString()
@@ -432,12 +454,111 @@ export class CreateOrderDto {
   @IsNumber()
   @IsOptional()
   expiresInMinutes?: number;
+
+  @ApiProperty({ example: 1200, description: 'Optional initial negotiated offer price (must be >= zone minPrice)', required: false })
+  @IsNumber()
+  @IsOptional()
+  offeredPrice?: number;
+
+  @ApiProperty({
+    enum: UnreachableAction,
+    example: UnreachableAction.RETURN_TO_SENDER,
+    required: false,
+    description: 'What the rider should do if recipient is unreachable after arrival countdown',
+  })
+  @IsEnum(UnreachableAction)
+  @IsOptional()
+  unreachableAction?: UnreachableAction;
+
+  @ApiProperty({ type: CustomDropOffPartnerDto, required: false, nullable: true })
+  @ValidateIf((o) => o.customDropOffPartner != null)
+  @ValidateNested()
+  @Type(() => CustomDropOffPartnerDto)
+  @IsOptional()
+  customDropOffPartner?: CustomDropOffPartnerDto | null;
+
+  @ApiProperty({ type: [String], required: false, example: [] })
+  @IsArray()
+  @IsString({ each: true })
+  @IsOptional()
+  removedDropOffPartnerIds?: string[];
+}
+
+export class UpdateDropOffPreferenceDto {
+  @ApiProperty({ enum: UnreachableAction, required: false })
+  @IsEnum(UnreachableAction)
+  @IsOptional()
+  unreachableAction?: UnreachableAction;
+
+  @ApiProperty({ type: CustomDropOffPartnerDto, required: false, nullable: true })
+  @ValidateIf((o) => o.customDropOffPartner != null)
+  @ValidateNested()
+  @Type(() => CustomDropOffPartnerDto)
+  @IsOptional()
+  customDropOffPartner?: CustomDropOffPartnerDto | null;
+
+  @ApiProperty({ type: [String], required: false })
+  @IsArray()
+  @IsString({ each: true })
+  @IsOptional()
+  removedDropOffPartnerIds?: string[];
+}
+
+export class UpdateDropOffSettingsDto {
+  @ApiProperty({ example: 5, description: 'Rider arrival wait countdown in minutes (1-60)' })
+  @Type(() => Number)
+  @IsNumber()
+  @Min(1)
+  @Max(60)
+  dropOffWaitMinutes: number;
 }
 
 export class UpdateOrderStatusDto {
   @ApiProperty({ enum: OrderStatus, example: OrderStatus.PICKED_UP })
   @IsEnum(OrderStatus)
   status: OrderStatus;
+
+  @ApiProperty({ example: '482913', required: false, description: '6-digit delivery verification code from customer' })
+  @IsString()
+  @IsOptional()
+  deliveryCode?: string;
+}
+
+export class UpdateOrderProofDto {
+  @ApiProperty({
+    example: 'https://res.cloudinary.com/demo/image/upload/v1/pickup.jpg',
+    required: false,
+    description: 'HTTPS image URL or data:image/* payload for item pickup evidence',
+  })
+  @IsString()
+  @IsOptional()
+  pickupProofUrl?: string;
+
+  @ApiProperty({
+    example: 'https://res.cloudinary.com/demo/image/upload/v1/delivery.jpg',
+    required: false,
+    description: 'HTTPS image URL or data:image/* payload for delivery handover evidence',
+  })
+  @IsString()
+  @IsOptional()
+  deliveryProofUrl?: string;
+}
+
+export class NegotiateOrderPriceDto {
+  @ApiProperty({ example: 1800, description: 'Proposed delivery price in NGN' })
+  @IsNumber()
+  proposedPrice: number;
+
+  @ApiProperty({ example: 'Heavy parcel / extra distance', required: false })
+  @IsString()
+  @IsOptional()
+  note?: string;
+}
+
+export class RespondNegotiationDto {
+  @ApiProperty({ enum: ['ACCEPT', 'REJECT'], example: 'ACCEPT' })
+  @IsIn(['ACCEPT', 'REJECT'])
+  action: 'ACCEPT' | 'REJECT';
 }
 
 export class AssignRiderDto {
@@ -481,6 +602,11 @@ export class CreateZoneDto {
   @IsNumber()
   basePrice: number;
 
+  @ApiProperty({ example: 500, required: false, description: 'Smallest allowed negotiable price for this zone' })
+  @IsNumber()
+  @IsOptional()
+  minPrice?: number;
+
   @ApiProperty({ example: 'ACTIVE', required: false })
   @IsString()
   @IsOptional()
@@ -513,6 +639,11 @@ export class CreatePricingMatrixDto {
   @ApiProperty({ example: 1200 })
   @IsNumber()
   price: number;
+
+  @ApiProperty({ example: 900, required: false, description: 'Smallest allowed negotiable price for this route' })
+  @IsNumber()
+  @IsOptional()
+  minPrice?: number;
 
   @ApiProperty({ example: 'ACTIVE', required: false })
   @IsString()

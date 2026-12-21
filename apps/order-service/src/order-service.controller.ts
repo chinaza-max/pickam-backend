@@ -10,7 +10,14 @@ import {
 } from '@nestjs/common';
 import { OrderServiceService } from './order-service.service';
 import { CreateOrderDto } from './dto/create-order.dto';
-import { UpdateOrderStatusDto, AssignRiderDto } from './dto/update-order.dto';
+import {
+  UpdateOrderStatusDto,
+  AssignRiderDto,
+  NegotiateOrderPriceDto,
+  RespondNegotiationDto,
+  UpdateDropOffPreferenceDto,
+  UpdateOrderProofDto,
+} from './dto/update-order.dto';
 import { AuthGuard, RolesGuard } from 'libs/guards';
 import { CurrentUser, Roles } from 'libs/decorators';
 import { UserRole } from 'libs/constants';
@@ -82,7 +89,29 @@ export class OrderServiceController {
     @CurrentUser('role') role: string,
     @Body() dto: UpdateOrderStatusDto,
   ) {
-    return this.orderService.updateOrderStatus(orderId, dto.status, userId, role);
+    return this.orderService.updateOrderStatus(orderId, dto.status, userId, role, dto.deliveryCode);
+  }
+
+  @Post(':id/negotiate')
+  @ApiOperation({ summary: 'Propose or counter-offer a delivery price (Customer or assigned Rider)' })
+  async negotiatePrice(
+    @Param('id') orderId: string,
+    @CurrentUser('id') userId: string,
+    @CurrentUser('role') role: string,
+    @Body() dto: NegotiateOrderPriceDto,
+  ) {
+    return this.orderService.negotiatePrice(orderId, userId, role, dto);
+  }
+
+  @Post(':id/negotiate/respond')
+  @ApiOperation({ summary: 'Accept or reject a proposed price negotiation' })
+  async respondToNegotiation(
+    @Param('id') orderId: string,
+    @CurrentUser('id') userId: string,
+    @CurrentUser('role') role: string,
+    @Body() dto: RespondNegotiationDto,
+  ) {
+    return this.orderService.respondToNegotiation(orderId, userId, role, dto);
   }
 
   @Post(':id/cancel')
@@ -105,6 +134,38 @@ export class OrderServiceController {
     return this.orderService.confirmReceipt(orderId, userId, role);
   }
 
+  @Put(':id/drop-off-preference')
+  @ApiOperation({ summary: 'Update unreachable-recipient drop-off preference or custom/removed partners (Customer or Admin)' })
+  async updateDropOffPreference(
+    @Param('id') orderId: string,
+    @CurrentUser('id') userId: string,
+    @CurrentUser('role') role: string,
+    @Body() dto: UpdateDropOffPreferenceDto,
+  ) {
+    return this.orderService.updateDropOffPreference(orderId, userId, role, dto);
+  }
+
+  @Post(':id/start-wait')
+  @ApiOperation({ summary: 'Rider starts arrival wait countdown when recipient is unreachable' })
+  async startArrivalWait(
+    @Param('id') orderId: string,
+    @CurrentUser('id') userId: string,
+    @CurrentUser('role') role: string,
+  ) {
+    return this.orderService.startArrivalWait(orderId, userId, role);
+  }
+
+  @Post(':id/proof')
+  @ApiOperation({ summary: 'Upload pickup or delivery evidence photo (Rider or Admin)' })
+  async uploadOrderProof(
+    @Param('id') orderId: string,
+    @CurrentUser('id') userId: string,
+    @CurrentUser('role') role: string,
+    @Body() dto: UpdateOrderProofDto,
+  ) {
+    return this.orderService.uploadOrderProof(orderId, userId, role, dto);
+  }
+
   @Get('history')
   @ApiOperation({ summary: 'Retrieve order history for current user' })
   async getHistory(
@@ -117,7 +178,10 @@ export class OrderServiceController {
 
   @Get(':id')
   @ApiOperation({ summary: 'Get details and events log of a specific order' })
-  async getOrderDetails(@Param('id') orderId: string) {
-    return this.orderService.getOrderDetails(orderId);
+  async getOrderDetails(
+    @Param('id') orderId: string,
+    @CurrentUser('role') role: string,
+  ) {
+    return this.orderService.getOrderDetails(orderId, role);
   }
 }
