@@ -30,7 +30,7 @@ import { PaginationQueryDto } from 'libs/common';
 @UseGuards(AuthGuard)
 @ApiBearerAuth()
 export class OrderServiceController {
-  constructor(private readonly orderService: OrderServiceService) {}
+  constructor(private readonly orderService: OrderServiceService) { }
 
   @Post()
   @ApiOperation({ summary: 'Create a new delivery order' })

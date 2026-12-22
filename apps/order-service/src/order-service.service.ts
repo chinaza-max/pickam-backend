@@ -482,13 +482,13 @@ export class OrderServiceService {
         this.prisma.riderProfile.findUnique({ where: { userId: riderId } }),
         this.prisma.riderSubscription
           ? this.prisma.riderSubscription.findFirst({
-              where: {
-                riderId,
-                status: 'ACTIVE',
-                endsAt: { gt: new Date() },
-              },
-              orderBy: { endsAt: 'desc' },
-            })
+            where: {
+              riderId,
+              status: 'ACTIVE',
+              endsAt: { gt: new Date() },
+            },
+            orderBy: { endsAt: 'desc' },
+          })
           : Promise.resolve(null),
       ]);
 
