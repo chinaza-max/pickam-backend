@@ -47,6 +47,11 @@ export class RegisterDto {
   @IsString()
   @IsOptional()
   licenseNo?: string;
+
+  @ApiProperty({ example: 'state-uuid-1234', required: false, description: 'Rider operating state ID' })
+  @IsString()
+  @IsOptional()
+  stateId?: string;
 }
 
 export class LoginDto {
@@ -101,6 +106,12 @@ export class UpdateRiderProfileDto {
   @IsEnum(RiderStatus)
   @IsOptional()
   status?: RiderStatus;
+
+  @ApiProperty({ example: 'state-uuid-1234', required: false, nullable: true, description: 'Rider operating state ID' })
+  @ValidateIf((o) => o.stateId !== null && o.stateId !== undefined)
+  @IsString()
+  @IsOptional()
+  stateId?: string | null;
 }
 
 export class SocialLoginDto {
@@ -256,6 +267,29 @@ export class CreateAdminDto {
   @IsArray()
   @IsOptional()
   privileges?: AdminPrivilege[];
+
+  @ApiProperty({
+    example: 'state-uuid-1234',
+    required: false,
+    nullable: true,
+    description: 'Optional state ID to scope this administrator to a specific region',
+  })
+  @IsString()
+  @IsOptional()
+  assignedStateId?: string | null;
+}
+
+export class AssignAdminStateDto {
+  @ApiProperty({
+    example: 'state-uuid-1234',
+    required: false,
+    nullable: true,
+    description: 'State ID to assign (null for global/all-states access)',
+  })
+  @ValidateIf((o) => o.assignedStateId !== null && o.assignedStateId !== undefined)
+  @IsString()
+  @IsOptional()
+  assignedStateId?: string | null;
 }
 
 export class AssignRoleDto {
@@ -511,6 +545,110 @@ export class UpdateDropOffSettingsDto {
   @Min(1)
   @Max(60)
   dropOffWaitMinutes: number;
+}
+
+export class UpdateSubscriptionConfigDto {
+  @ApiProperty({ example: true, description: 'Turn rider subscriptions on or off globally' })
+  @IsBoolean()
+  globalEnabled: boolean;
+}
+
+export class UpdateScopeSubscriptionDto {
+  @ApiProperty({
+    example: true,
+    nullable: true,
+    required: false,
+    description: 'true = force enabled, false = force disabled, null = inherit parent setting',
+  })
+  @ValidateIf((o) => o.subscriptionEnabled !== null && o.subscriptionEnabled !== undefined)
+  @IsBoolean()
+  @IsOptional()
+  subscriptionEnabled?: boolean | null;
+}
+
+export class CreateSubscriptionPlanDto {
+  @ApiProperty({ example: 'Weekly Pass' })
+  @IsString()
+  @IsNotEmpty()
+  name: string;
+
+  @ApiProperty({ example: 'Keep 100% of your delivery fares for 7 days', required: false })
+  @IsString()
+  @IsOptional()
+  description?: string;
+
+  @ApiProperty({ example: 7, description: 'Duration in days (1 = daily, 7 = weekly, 30 = monthly)' })
+  @Type(() => Number)
+  @IsNumber()
+  @Min(1)
+  @Max(3650)
+  durationDays: number;
+
+  @ApiProperty({ example: 8000, description: 'Plan price in NGN' })
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  price: number;
+
+  @ApiProperty({ example: 100, required: false, description: 'Rider payout percentage while active (1-100)' })
+  @Type(() => Number)
+  @IsNumber()
+  @Min(1)
+  @Max(100)
+  @IsOptional()
+  commissionRate?: number;
+
+  @ApiProperty({ example: 'ACTIVE', required: false })
+  @IsString()
+  @IsOptional()
+  status?: string;
+}
+
+export class UpdateSubscriptionPlanDto {
+  @ApiProperty({ required: false })
+  @IsString()
+  @IsOptional()
+  name?: string;
+
+  @ApiProperty({ required: false })
+  @IsString()
+  @IsOptional()
+  description?: string;
+
+  @ApiProperty({ required: false })
+  @Type(() => Number)
+  @IsNumber()
+  @Min(1)
+  @Max(3650)
+  @IsOptional()
+  durationDays?: number;
+
+  @ApiProperty({ required: false })
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  @IsOptional()
+  price?: number;
+
+  @ApiProperty({ required: false })
+  @Type(() => Number)
+  @IsNumber()
+  @Min(1)
+  @Max(100)
+  @IsOptional()
+  commissionRate?: number;
+
+  @ApiProperty({ required: false })
+  @IsString()
+  @IsOptional()
+  status?: string;
+}
+
+export class SubscribeRiderDto {
+  @ApiProperty({ example: 'plan-uuid-1234' })
+  @IsString()
+  @IsNotEmpty()
+  planId: string;
 }
 
 export class UpdateOrderStatusDto {

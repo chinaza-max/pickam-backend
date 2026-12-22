@@ -50,7 +50,13 @@ import {
   WithdrawDto,
   CreateAdminDto,
   AssignRoleDto,
+  AssignAdminStateDto,
   CreateRoleDto,
+  UpdateSubscriptionConfigDto,
+  UpdateScopeSubscriptionDto,
+  CreateSubscriptionPlanDto,
+  UpdateSubscriptionPlanDto,
+  SubscribeRiderDto,
   RegisterFcmTokenDto,
   SendNotificationDto,
   BroadcastNotificationDto,
@@ -61,7 +67,7 @@ import { PaginationQueryDto } from 'libs/common';
 
 @Controller()
 export class GatewayController {
-  constructor(private readonly httpService: HttpService) {}
+  constructor(private readonly httpService: HttpService) { }
 
   private async forward(
     method: 'get' | 'post' | 'put' | 'delete' | 'patch',
@@ -75,6 +81,12 @@ export class GatewayController {
       headers['x-user-id'] = user.sub || user.id;
       headers['x-user-email'] = user.email;
       headers['x-user-role'] = user.role;
+      if (
+        user.assignedStateId &&
+        String(user.role || '').toUpperCase() !== UserRole.SUPER_ADMIN
+      ) {
+        headers['x-admin-state-id'] = user.assignedStateId;
+      }
     }
 
     let targetUrl = '';
@@ -85,6 +97,7 @@ export class GatewayController {
       path.startsWith('/admin/users') ||
       path.startsWith('/admin/admins') ||
       path.startsWith('/admin/roles') ||
+      path.startsWith('/admin/riders') ||
       path.startsWith('/riders') ||
       (path.startsWith('/zones') && path.includes('/riders'))
     ) {
@@ -1536,9 +1549,68 @@ export class GatewayController {
   @UseGuards(AuthGuard, RolesGuard)
   @Roles(UserRole.ADMIN)
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Admin: List all riders (paginated)' })
-  async listRiders(@CurrentUser() user: any, @Query() query: PaginationQueryDto) {
+  @ApiOperation({ summary: 'Admin: List all riders (supports stateId, zoneId, subscriptionStatus)' })
+  async listRiders(
+    @CurrentUser() user: any,
+    @Query()
+    query: PaginationQueryDto & {
+      stateId?: string;
+      zoneId?: string;
+      subscriptionStatus?: string;
+    },
+  ) {
     return this.forward('get', '/riders', null, query, user);
+  }
+
+  @ApiTags('Admin — Riders')
+  @Put('admin/riders/:userId/subscription')
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Admin: Override subscription access for a single rider' })
+  async setRiderSubscriptionOverride(
+    @CurrentUser() user: any,
+    @Param('userId') userId: string,
+    @Body() dto: UpdateScopeSubscriptionDto,
+  ) {
+    return this.forward('put', `/admin/riders/${userId}/subscription`, dto, null, user);
+  }
+
+  @ApiTags('Admin — Riders')
+  @Put('admin/riders/:userId/state')
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Admin: Set or update a rider operating state' })
+  async setRiderOperatingState(
+    @CurrentUser() user: any,
+    @Param('userId') userId: string,
+    @Body() dto: AssignAdminStateDto,
+  ) {
+    return this.forward('put', `/admin/riders/${userId}/state`, { stateId: dto.assignedStateId ?? (dto as any).stateId ?? null }, null, user);
+  }
+
+  @ApiTags('Rider Subscriptions')
+  @Get('riders/subscription')
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(UserRole.RIDER)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Rider: Get subscription access, active plan, and available plans' })
+  async getRiderSubscription(@CurrentUser() user: any) {
+    return this.forward('get', '/riders/subscription', null, null, user);
+  }
+
+  @ApiTags('Rider Subscriptions')
+  @Post('riders/subscription/subscribe')
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(UserRole.RIDER)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Rider: Subscribe to a daily/weekly/monthly plan using wallet balance' })
+  async subscribeRider(
+    @CurrentUser() user: any,
+    @Body() dto: SubscribeRiderDto,
+  ) {
+    return this.forward('post', '/riders/subscription/subscribe', dto, null, user);
   }
 
   @ApiTags('Admin — Riders')
@@ -1711,6 +1783,128 @@ export class GatewayController {
     @Body() dto: UpdateDropOffSettingsDto,
   ) {
     return this.forward('put', '/admin/settings/drop-off', dto, null, user);
+  }
+
+  // ==========================================
+  // ADMIN — REGIONAL STATE ASSIGNMENT
+  // ==========================================
+  @ApiTags('Admin — Administrators')
+  @Put('admin/admins/:id/state')
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Admin: Assign or clear regional state scope for an administrator' })
+  async assignAdminState(
+    @CurrentUser() user: any,
+    @Param('id') id: string,
+    @Body() dto: AssignAdminStateDto,
+  ) {
+    return this.forward('put', `/admin/admins/${id}/state`, dto, null, user);
+  }
+
+  // ==========================================
+  // ADMIN — RIDER SUBSCRIPTION CONTROLS & PLANS
+  // ==========================================
+  @ApiTags('Admin — Subscriptions')
+  @Get('admin/subscriptions/config')
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Admin: Get global rider subscription toggle' })
+  async getSubscriptionConfig(@CurrentUser() user: any) {
+    return this.forward('get', '/admin/subscriptions/config', null, null, user);
+  }
+
+  @ApiTags('Admin — Subscriptions')
+  @Put('admin/subscriptions/config')
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Admin: Turn rider subscriptions ON or OFF globally' })
+  async updateSubscriptionConfig(
+    @CurrentUser() user: any,
+    @Body() dto: UpdateSubscriptionConfigDto,
+  ) {
+    return this.forward('put', '/admin/subscriptions/config', dto, null, user);
+  }
+
+  @ApiTags('Admin — Subscriptions')
+  @Put('admin/states/:id/subscription')
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Admin: Override subscription access for a State' })
+  async updateStateSubscription(
+    @CurrentUser() user: any,
+    @Param('id') id: string,
+    @Body() dto: UpdateScopeSubscriptionDto,
+  ) {
+    return this.forward('put', `/admin/states/${id}/subscription`, dto, null, user);
+  }
+
+  @ApiTags('Admin — Subscriptions')
+  @Put('admin/zones/:id/subscription')
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Admin: Override subscription access for a Zone' })
+  async updateZoneSubscription(
+    @CurrentUser() user: any,
+    @Param('id') id: string,
+    @Body() dto: UpdateScopeSubscriptionDto,
+  ) {
+    return this.forward('put', `/admin/zones/${id}/subscription`, dto, null, user);
+  }
+
+  @ApiTags('Admin — Subscriptions')
+  @Public()
+  @Get('admin/subscription-plans')
+  @ApiOperation({ summary: 'List rider subscription plans' })
+  async listSubscriptionPlans(@Query('includeInactive') includeInactive?: string) {
+    return this.forward(
+      'get',
+      '/admin/subscription-plans',
+      null,
+      includeInactive ? { includeInactive } : null,
+      null,
+    );
+  }
+
+  @ApiTags('Admin — Subscriptions')
+  @Post('admin/subscription-plans')
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Admin: Create a rider subscription plan' })
+  async createSubscriptionPlan(
+    @CurrentUser() user: any,
+    @Body() dto: CreateSubscriptionPlanDto,
+  ) {
+    return this.forward('post', '/admin/subscription-plans', dto, null, user);
+  }
+
+  @ApiTags('Admin — Subscriptions')
+  @Put('admin/subscription-plans/:id')
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Admin: Update a rider subscription plan' })
+  async updateSubscriptionPlan(
+    @CurrentUser() user: any,
+    @Param('id') id: string,
+    @Body() dto: UpdateSubscriptionPlanDto,
+  ) {
+    return this.forward('put', `/admin/subscription-plans/${id}`, dto, null, user);
+  }
+
+  @ApiTags('Admin — Subscriptions')
+  @Delete('admin/subscription-plans/:id')
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Admin: Delete a rider subscription plan' })
+  async deleteSubscriptionPlan(@CurrentUser() user: any, @Param('id') id: string) {
+    return this.forward('delete', `/admin/subscription-plans/${id}`, null, null, user);
   }
 }
 

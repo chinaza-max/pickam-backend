@@ -25,7 +25,7 @@ export class OrderServiceService {
   constructor(
     private prisma: PrismaService,
     private httpService: HttpService,
-  ) {}
+  ) { }
 
   private async getConfiguredWaitMinutes(): Promise<number> {
     const fallback = Math.min(60, Math.max(1, Number(process.env.DROP_OFF_WAIT_MINUTES) || 5));
@@ -142,7 +142,9 @@ export class OrderServiceService {
     }
 
     // 4. Save order to DB
-    const expiresAt = null;
+    const expiresAt = dto.expiresInMinutes
+      ? new Date(Date.now() + dto.expiresInMinutes * 60 * 1000)
+      : new Date(Date.now() + 60 * 60 * 1000); // default 60 min expiry
 
     const dropOffWaitMinutes = await this.getConfiguredWaitMinutes();
     const unreachableAction =
@@ -228,7 +230,6 @@ export class OrderServiceService {
       data: {
         riderId,
         status: OrderStatus.ASSIGNED,
-        expiresAt: null,
       },
     });
 
@@ -294,13 +295,17 @@ export class OrderServiceService {
         );
       }
 
+      // Check if the order has expired
+      if (order.expiresAt && new Date() > order.expiresAt) {
+        throw new BadRequestException('This order has expired and is no longer available.');
+      }
+
       // Assign rider and update status
       const updated = await tx.order.update({
         where: { id: orderId },
         data: {
           riderId,
           status: OrderStatus.ASSIGNED,
-          expiresAt: null,
         },
       });
 
@@ -417,6 +422,12 @@ export class OrderServiceService {
       riderId,
     };
 
+    // Only show non-expired orders
+    where.OR = [
+      { expiresAt: null },
+      { expiresAt: { gt: new Date() } },
+    ];
+
     if (query.zoneId) {
       where.pickupZoneId = query.zoneId;
     }
@@ -460,20 +471,35 @@ export class OrderServiceService {
   private async executeRiderPayout(
     order: any,
     riderId: string,
-    source: 'ADMIN_CONFIRMATION' | 'CUSTOMER_CONFIRMATION' | 'DELIVERY_CODE_VERIFIED' = 'CUSTOMER_CONFIRMATION',
+    source: 'ADMIN_CONFIRMATION' | 'CUSTOMER_CONFIRMATION' = 'CUSTOMER_CONFIRMATION',
   ): Promise<{ fundsReleased: boolean; riderPayout: number; payoutType: string }> {
     let riderPayoutAmount = order.riderPayout ? Number(order.riderPayout) : 0;
     let payoutType = 'PERCENTAGE';
     let commissionRate = 80;
 
     try {
-      const riderProfile = await this.prisma.riderProfile.findUnique({
-        where: { userId: riderId },
-      });
+      const [riderProfile, activeSubscription] = await Promise.all([
+        this.prisma.riderProfile.findUnique({ where: { userId: riderId } }),
+        this.prisma.riderSubscription
+          ? this.prisma.riderSubscription.findFirst({
+              where: {
+                riderId,
+                status: 'ACTIVE',
+                endsAt: { gt: new Date() },
+              },
+              orderBy: { endsAt: 'desc' },
+            })
+          : Promise.resolve(null),
+      ]);
 
       if (riderProfile) {
         payoutType = (riderProfile.payoutType || 'PERCENTAGE').toUpperCase();
         commissionRate = riderProfile.commissionRate ? Number(riderProfile.commissionRate) : 80;
+      }
+
+      if (activeSubscription) {
+        payoutType = 'PERCENTAGE';
+        commissionRate = Number(activeSubscription.commissionRate || 100);
       }
 
       if (payoutType === 'PERCENTAGE') {
@@ -495,9 +521,7 @@ export class OrderServiceService {
           'Earnings Released! 💰',
           source === 'ADMIN_CONFIRMATION'
             ? `Admin confirmed receipt for order ${order.id}! ₦${riderPayoutAmount.toLocaleString()} (${commissionRate}%) has been added to your wallet.`
-            : source === 'DELIVERY_CODE_VERIFIED'
-              ? `Delivery code verified for order ${order.id}! ₦${riderPayoutAmount.toLocaleString()} (${commissionRate}%) has been added to your wallet.`
-              : `Customer confirmed receipt for order ${order.id}! ₦${riderPayoutAmount.toLocaleString()} (${commissionRate}%) has been added to your wallet.`,
+            : `Customer confirmed receipt for order ${order.id}! ₦${riderPayoutAmount.toLocaleString()} (${commissionRate}%) has been added to your wallet.`,
           'PAYOUT_RECEIVED',
           { orderId: order.id, amount: String(riderPayoutAmount) },
         );
@@ -507,9 +531,7 @@ export class OrderServiceService {
         this.sendNotification(
           riderId,
           'Delivery Confirmed! ✓',
-          source === 'DELIVERY_CODE_VERIFIED'
-            ? `Delivery code verified for order ${order.id}. Recorded toward your monthly delivery performance.`
-            : `${source === 'ADMIN_CONFIRMATION' ? 'Admin' : 'Customer'} confirmed receipt for order ${order.id}. Recorded toward your monthly delivery performance.`,
+          `${source === 'ADMIN_CONFIRMATION' ? 'Admin' : 'Customer'} confirmed receipt for order ${order.id}. Recorded toward your monthly delivery performance.`,
         );
       }
 
@@ -545,7 +567,6 @@ export class OrderServiceService {
     }
 
     // Verify customer's delivery code when rider marks order as DELIVERED
-    let codeVerified = false;
     if (status === OrderStatus.DELIVERED && role === UserRole.RIDER && order.deliveryCode) {
       const provided = (deliveryCode || '').trim();
       if (!provided) {
@@ -558,36 +579,14 @@ export class OrderServiceService {
           'Incorrect delivery code. Please verify the 6-digit code with the customer and try again.',
         );
       }
-      codeVerified = true;
     }
 
     const activeRiderId = order.riderId || (role === UserRole.RIDER ? userId : null);
 
-    // Release payout immediately once the rider enters a valid delivery verification code
-    let riderPayoutAmount = order.riderPayout ? Number(order.riderPayout) : 0;
-    let fundsReleased = Boolean(order.fundsReleased);
-    let payoutType = 'PERCENTAGE';
-
-    if (codeVerified && !fundsReleased && activeRiderId) {
-      const payoutResult = await this.executeRiderPayout(
-        order,
-        activeRiderId,
-        'DELIVERY_CODE_VERIFIED',
-      );
-      fundsReleased = payoutResult.fundsReleased;
-      riderPayoutAmount = payoutResult.riderPayout;
-      payoutType = payoutResult.payoutType;
-    }
-
+    // Update status only; courier earnings stay pending until customer or admin confirms receipt
     const updated = await this.prisma.order.update({
       where: { id: orderId },
-      data: {
-        status,
-        ...(codeVerified ? { isReceived: true, receivedAt: new Date() } : {}),
-        ...(codeVerified && fundsReleased
-          ? { fundsReleased: true, riderPayout: riderPayoutAmount }
-          : {}),
-      },
+      data: { status },
     });
 
     const riderInfo = await this.getRiderVehicleInfo(order.riderId || userId);
@@ -609,13 +608,7 @@ export class OrderServiceService {
       notifType = 'ORDER_ARRIVED_DESTINATION';
     } else if (status === OrderStatus.DELIVERED) {
       title = `🎉 Package Delivered!`;
-      description = codeVerified
-        ? payoutType === 'MONTHLY'
-          ? `Your package has been delivered and verified with your delivery code by ${riderInfo.name} (${riderInfo.vehicleLabel}).`
-          : fundsReleased
-            ? `Your package has been delivered and verified with your delivery code by ${riderInfo.name} (${riderInfo.vehicleLabel}). ₦${riderPayoutAmount.toLocaleString()} has been released to the courier's wallet.`
-            : `Your package has been delivered and verified with your delivery code by ${riderInfo.name} (${riderInfo.vehicleLabel}).`
-        : `Your package has been delivered by ${riderInfo.name} (${riderInfo.vehicleLabel}). Please inspect and confirm receipt in your app.`;
+      description = `Your package has been delivered by ${riderInfo.name} (${riderInfo.vehicleLabel}). Please inspect and confirm receipt in your app.`;
       notifType = 'ORDER_DELIVERED';
     }
 
@@ -652,13 +645,7 @@ export class OrderServiceService {
         riderMsg = `You arrived at the destination for order #${orderId}. Deliver package to recipient.`;
       } else if (status === OrderStatus.DELIVERED) {
         riderTitle = 'Delivery Completed 🎉';
-        riderMsg = codeVerified
-          ? payoutType === 'MONTHLY'
-            ? `Delivery code verified for order #${orderId}. Recorded under your monthly salary plan.`
-            : fundsReleased
-              ? `Delivery code verified for order #${orderId}! ₦${riderPayoutAmount.toLocaleString()} has been released to your wallet.`
-              : `Order #${orderId} delivered and code verified! Payout release is being processed.`
-          : `Order #${orderId} marked as delivered! Customer will confirm receipt shortly.`;
+        riderMsg = `Order #${orderId} marked as delivered! Customer will confirm receipt shortly.`;
       }
 
       if (riderTitle) {
@@ -784,12 +771,33 @@ export class OrderServiceService {
       throw new ForbiddenException('Only the order customer or assigned rider can negotiate price');
     }
 
+    if (isRider && order.status === OrderStatus.ASSIGNED) {
+      const acceptedEvt = await this.prisma.orderEvent.findFirst({
+        where: { orderId, status: 'ACCEPTED' },
+        select: { id: true },
+      });
+      if (!acceptedEvt) {
+        throw new BadRequestException(
+          'Please accept the delivery first before proposing a price.',
+        );
+      }
+    }
+
+    if (
+      (isRider && order.negotiationStatus === 'PENDING_RIDER') ||
+      (isCustomer && order.negotiationStatus === 'PENDING_CUSTOMER')
+    ) {
+      throw new BadRequestException(
+        'Please accept or reject the current offer before sending a counter-offer.',
+      );
+    }
+
     if (
       (isRider && order.negotiationStatus === 'PENDING_CUSTOMER') ||
       (isCustomer && order.negotiationStatus === 'PENDING_RIDER')
     ) {
       throw new BadRequestException(
-        'Please wait for the other party to accept or counter your current offer.',
+        'Waiting for the other party to respond to your current offer.',
       );
     }
 
@@ -1047,13 +1055,13 @@ export class OrderServiceService {
         status: 'CONFIRMED',
         description: isAdmin
           ? (order.riderId
-              ? (payoutType === 'MONTHLY'
-                  ? 'Admin confirmed package received on behalf of customer. Recorded under courier monthly salary plan.'
-                  : `Admin confirmed package received on behalf of customer. ₦${riderPayoutAmount} released to courier wallet.`)
-              : 'Admin confirmed package received on behalf of customer.')
+            ? (payoutType === 'MONTHLY'
+              ? 'Admin confirmed package received on behalf of customer. Recorded under courier monthly salary plan.'
+              : `Admin confirmed package received on behalf of customer. ₦${riderPayoutAmount} released to courier wallet.`)
+            : 'Admin confirmed package received on behalf of customer.')
           : (payoutType === 'MONTHLY'
-              ? 'Customer confirmed package received. Recorded under courier monthly salary plan.'
-              : `Customer confirmed package received. ₦${riderPayoutAmount} released to courier wallet.`),
+            ? 'Customer confirmed package received. Recorded under courier monthly salary plan.'
+            : `Customer confirmed package received. ₦${riderPayoutAmount} released to courier wallet.`),
       },
     });
 
@@ -1066,7 +1074,12 @@ export class OrderServiceService {
     return updated;
   }
 
-  async getOrderHistory(userId: string, role: string, query: PaginationQueryDto & { userId?: string }) {
+  async getOrderHistory(
+    userId: string,
+    role: string,
+    query: PaginationQueryDto & { userId?: string },
+    adminStateId?: string,
+  ) {
     const page = Number(query.page) || 1;
     const limit = Number(query.limit) || 20;
     const skip = (page - 1) * limit;
@@ -1077,9 +1090,25 @@ export class OrderServiceService {
       where.riderId = userId;
     } else if (role === UserRole.CUSTOMER) {
       where.customerId = userId;
-    } else if (role === UserRole.ADMIN) {
+    } else if (isRoleAdmin(role)) {
       if (query.userId) {
         where.customerId = query.userId;
+      }
+      if (adminStateId && role.toUpperCase() !== UserRole.SUPER_ADMIN) {
+        const stateZones = await this.prisma.zone.findMany({
+          where: { stateId: adminStateId },
+          select: { id: true },
+        });
+        const stateZoneIds = stateZones.map((z) => z.id);
+        where.AND = [
+          ...(where.AND || []),
+          {
+            OR: [
+              { pickupZoneId: { in: stateZoneIds } },
+              { destinationZoneId: { in: stateZoneIds } },
+            ],
+          },
+        ];
       }
     }
 
@@ -1514,8 +1543,8 @@ export class OrderServiceService {
 
     const riderProfiles = riderIds.length > 0
       ? await this.prisma.riderProfile.findMany({
-          where: { userId: { in: riderIds } },
-        })
+        where: { userId: { in: riderIds } },
+      })
       : [];
 
     const riderProfileMap = new Map(
@@ -1534,15 +1563,15 @@ export class OrderServiceService {
         : Promise.resolve([]),
       uniqueDestLandmarkIds.length > 0
         ? this.prisma.dropOffPartner.findMany({
-            where: { landmarkId: { in: uniqueDestLandmarkIds }, status: 'ACTIVE' },
-            orderBy: { name: 'asc' },
-          })
+          where: { landmarkId: { in: uniqueDestLandmarkIds }, status: 'ACTIVE' },
+          orderBy: { name: 'asc' },
+        })
         : Promise.resolve([]),
       orderIds.length > 0
         ? this.prisma.orderEvent.findMany({
-            where: { orderId: { in: orderIds }, status: 'ACCEPTED' },
-            select: { orderId: true },
-          })
+          where: { orderId: { in: orderIds }, status: 'ACCEPTED' },
+          select: { orderId: true },
+        })
         : Promise.resolve([]),
     ]);
 
@@ -1577,11 +1606,11 @@ export class OrderServiceService {
 
       const enrichedRider = riderObj
         ? {
-            ...riderObj,
-            vehicleType,
-            vehiclePlate,
-            bike: `${vehicleType} (${vehiclePlate || 'Verified'})`,
-          }
+          ...riderObj,
+          vehicleType,
+          vehiclePlate,
+          bike: `${vehicleType} (${vehiclePlate || 'Verified'})`,
+        }
         : null;
 
       const unreachableAction =
@@ -1592,7 +1621,7 @@ export class OrderServiceService {
       const riderArrivedAtIso = o.riderArrivedAt ? new Date(o.riderArrivedAt).toISOString() : null;
       const dropOffUnlocked = Boolean(
         riderArrivedAtIso &&
-          nowMs >= new Date(riderArrivedAtIso).getTime() + dropOffWaitMinutes * 60 * 1000,
+        nowMs >= new Date(riderArrivedAtIso).getTime() + dropOffWaitMinutes * 60 * 1000,
       );
       const removedDropOffPartnerIds: string[] = Array.isArray(o.removedDropOffPartnerIds)
         ? o.removedDropOffPartnerIds
@@ -1608,24 +1637,24 @@ export class OrderServiceService {
       const combinedApprovedPartners = [
         ...(customPartner
           ? [
-              {
-                id: `custom-${o.id}`,
-                landmarkId: o.destinationLandmarkId || '',
-                name: customPartner.name,
-                phone: customPartner.phone,
-                address: customPartner.address,
-                notes: customPartner.notes,
-                status: 'ACTIVE',
-                isCustom: true,
-              },
-            ]
+            {
+              id: `custom-${o.id}`,
+              landmarkId: o.destinationLandmarkId || '',
+              name: customPartner.name,
+              phone: customPartner.phone,
+              address: customPartner.address,
+              notes: customPartner.notes,
+              status: 'ACTIVE',
+              isCustom: true,
+            },
+          ]
           : []),
         ...filteredLandmarkPartners.map((p) => ({ ...p, isCustom: false })),
       ];
 
       const emergencyDropOffPartners =
         unreachableAction === UnreachableAction.THIRD_PARTY_DROP_OFF &&
-        (!isRiderView || dropOffUnlocked)
+          (!isRiderView || dropOffUnlocked)
           ? combinedApprovedPartners
           : [];
 

@@ -6,6 +6,7 @@ import {
   Put,
   Param,
   Query,
+  Headers,
   UseGuards,
 } from '@nestjs/common';
 import { OrderServiceService } from './order-service.service';
@@ -172,8 +173,9 @@ export class OrderServiceController {
     @CurrentUser('id') userId: string,
     @CurrentUser('role') role: string,
     @Query() query: PaginationQueryDto & { userId?: string },
+    @Headers('x-admin-state-id') adminStateId?: string,
   ) {
-    return this.orderService.getOrderHistory(userId, role, query);
+    return this.orderService.getOrderHistory(userId, role, query, adminStateId || undefined);
   }
 
   @Get(':id')

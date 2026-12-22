@@ -1,5 +1,5 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsString, IsEnum, IsOptional } from 'class-validator';
+import { IsString, IsEnum, IsOptional, ValidateIf } from 'class-validator';
 import { RiderStatus } from 'libs/constants';
 
 export class UpdateRiderProfileDto {
@@ -22,4 +22,10 @@ export class UpdateRiderProfileDto {
   @IsEnum(RiderStatus)
   @IsOptional()
   status?: RiderStatus;
+
+  @ApiProperty({ example: 'state-uuid-1234', required: false, nullable: true, description: 'Rider operating state ID' })
+  @ValidateIf((o) => o.stateId !== null && o.stateId !== undefined)
+  @IsString()
+  @IsOptional()
+  stateId?: string | null;
 }

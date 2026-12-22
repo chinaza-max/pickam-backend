@@ -18,8 +18,9 @@ model User {
   password       String?
   role           String          // "CUSTOMER", "RIDER", "ADMIN"
   status         String          @default("ACTIVE") // "ACTIVE", "SUSPENDED"
-  isVerified     Boolean         @default(false)
-  lastLoginAt    DateTime?
+  isVerified      Boolean         @default(false)
+  assignedStateId String?
+  lastLoginAt     DateTime?
   deletedAt      DateTime?
   createdAt      DateTime        @default(now())
   updatedAt      DateTime        @updatedAt
@@ -54,10 +55,12 @@ model RiderProfile {
   vehiclePlate   String
   licenseNo      String
   status         String    // "ONLINE", "OFFLINE", "DELIVERING"
-  payoutType     String    @default("PERCENTAGE") // "PERCENTAGE" or "MONTHLY"
-  commissionRate Decimal?  @default(80.00) @db.Decimal(5, 2)
-  monthlySalary  Decimal?  @db.Decimal(10, 2)
-  fcmToken       String?   // Firebase Cloud Messaging token for push notifications
+  payoutType          String    @default("PERCENTAGE") // "PERCENTAGE" or "MONTHLY"
+  commissionRate      Decimal?  @default(80.00) @db.Decimal(5, 2)
+  monthlySalary       Decimal?  @db.Decimal(10, 2)
+  stateId             String?   // Rider's operating state ID (admin_schema.State)
+  subscriptionEnabled Boolean?  // null = inherit from zone/state/global, true/false = override
+  fcmToken            String?   // Firebase Cloud Messaging token for push notifications
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
 
@@ -212,28 +215,30 @@ model Notification {
 // ==========================================
 
 model State {
-  id        String   @id @default(uuid())
-  name      String   @unique           // e.g. "Lagos", "Enugu"
-  code      String   @unique           // e.g. "LA", "EN"
-  status    String   @default("ACTIVE") // "ACTIVE", "INACTIVE"
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-  zones     Zone[]
+  id                  String   @id @default(uuid())
+  name                String   @unique           // e.g. "Lagos", "Enugu"
+  code                String   @unique           // e.g. "LA", "EN"
+  status              String   @default("ACTIVE") // "ACTIVE", "INACTIVE"
+  subscriptionEnabled Boolean? // null = inherit from global, true/false = override
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+  zones               Zone[]
 
   @@schema("admin_schema")
 }
 
 model Zone {
-  id        String   @id @default(uuid())
-  name      String
-  stateId   String?
-  state     State?   @relation(fields: [stateId], references: [id], onDelete: SetNull)
-  basePrice Decimal  @default(0.00) @db.Decimal(10, 2)
-  minPrice  Decimal  @default(0.00) @db.Decimal(10, 2)
-  status    String   // "ACTIVE", "INACTIVE"
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-  landmarks Landmark[]
+  id                  String   @id @default(uuid())
+  name                String
+  stateId             String?
+  state               State?   @relation(fields: [stateId], references: [id], onDelete: SetNull)
+  basePrice           Decimal  @default(0.00) @db.Decimal(10, 2)
+  minPrice            Decimal  @default(0.00) @db.Decimal(10, 2)
+  status              String   // "ACTIVE", "INACTIVE"
+  subscriptionEnabled Boolean? // null = inherit from state/global, true/false = override
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+  landmarks           Landmark[]
 
   @@unique([stateId, name])
   @@schema("admin_schema")
@@ -308,4 +313,36 @@ model PlatformSetting {
   updatedAt DateTime @updatedAt
 
   @@schema("admin_schema")
+}
+
+model SubscriptionPlan {
+  id             String   @id @default(uuid())
+  name           String
+  description    String?
+  durationDays   Int
+  price          Decimal  @db.Decimal(10, 2)
+  commissionRate Decimal  @default(100.00) @db.Decimal(5, 2)
+  status         String   @default("ACTIVE") // "ACTIVE", "INACTIVE"
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@schema("admin_schema")
+}
+
+model RiderSubscription {
+  id             String   @id @default(uuid())
+  riderId        String
+  planId         String
+  planName       String
+  price          Decimal  @db.Decimal(10, 2)
+  durationDays   Int
+  commissionRate Decimal  @default(100.00) @db.Decimal(5, 2)
+  status         String   @default("ACTIVE") // "ACTIVE", "EXPIRED", "CANCELLED"
+  startsAt       DateTime @default(now())
+  endsAt         DateTime
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@index([riderId, status, endsAt])
+  @@schema("user_schema")
 }

@@ -10,6 +10,10 @@ import {
   CreateDropOffPartnerDto,
   UpdateDropOffPartnerDto,
   UpdateDropOffSettingsDto,
+  UpdateSubscriptionConfigDto,
+  UpdateScopeSubscriptionDto,
+  CreateSubscriptionPlanDto,
+  UpdateSubscriptionPlanDto,
 } from './dto/admin.dto';
 import { PaginationQueryDto, buildPaginatedResponse } from 'libs/common';
 import { UserRole, OrderStatus, SYSTEM_ROLES, RoleInfo } from 'libs/constants';
@@ -174,7 +178,7 @@ export class AdminServiceService {
     });
   }
 
-  async listZones(query: PaginationQueryDto & { stateId?: string }) {
+  async listZones(query: PaginationQueryDto & { stateId?: string }, adminStateId?: string) {
     const page = Number(query.page) || 1;
     const limit = Number(query.limit) || 20;
     const skip = (page - 1) * limit;
@@ -186,8 +190,9 @@ export class AdminServiceService {
     if (query.status) {
       where.status = query.status.toUpperCase();
     }
-    if (query.stateId) {
-      where.stateId = query.stateId;
+    const effectiveStateId = adminStateId || query.stateId;
+    if (effectiveStateId) {
+      where.stateId = effectiveStateId;
     }
 
     const orderBy: any = {};
@@ -506,12 +511,39 @@ export class AdminServiceService {
   // ==========================================
   // DASHBOARD STATISTICS
   // ==========================================
-  async getDashboardStats() {
+  async getDashboardStats(adminStateId?: string) {
     const activeOrderStatuses = [
       OrderStatus.PENDING,
       OrderStatus.ASSIGNED,
       OrderStatus.PICKED_UP,
     ];
+
+    let scopedZoneIds: string[] | null = null;
+    if (adminStateId) {
+      const stateZones = await this.prisma.zone.findMany({
+        where: { stateId: adminStateId },
+        select: { id: true },
+      });
+      scopedZoneIds = stateZones.map((z) => z.id);
+    }
+
+    const orderScopeWhere: any = scopedZoneIds
+      ? {
+          OR: [
+            { pickupZoneId: { in: scopedZoneIds } },
+            { destinationZoneId: { in: scopedZoneIds } },
+          ],
+        }
+      : {};
+
+    let scopedRiderIds: string[] | null = null;
+    if (scopedZoneIds) {
+      const rz = await this.prisma.riderZone.findMany({
+        where: { zoneId: { in: scopedZoneIds } },
+        select: { riderId: true },
+      });
+      scopedRiderIds = Array.from(new Set(rz.map((r) => r.riderId)));
+    }
 
     const [
       zonesCount,
@@ -524,8 +556,12 @@ export class AdminServiceService {
       revenueAggregate,
     ] = await Promise.all([
       // Admin schema
-      this.prisma.zone.count(),
-      this.prisma.landmark.count(),
+      this.prisma.zone.count({
+        where: adminStateId ? { stateId: adminStateId } : undefined,
+      }),
+      this.prisma.landmark.count({
+        where: scopedZoneIds ? { zoneId: { in: scopedZoneIds } } : undefined,
+      }),
 
       // User schema — customers only (exclude ADMIN / SUPER_ADMIN / RIDER)
       this.prisma.user.count({
@@ -534,28 +570,30 @@ export class AdminServiceService {
 
       // User schema — riders only
       this.prisma.user.count({
-        where: { role: UserRole.RIDER },
+        where: scopedRiderIds
+          ? { role: UserRole.RIDER, id: { in: scopedRiderIds } }
+          : { role: UserRole.RIDER },
       }),
 
       // Order schema — in-flight orders
       this.prisma.order.count({
-        where: { status: { in: activeOrderStatuses } },
+        where: { ...orderScopeWhere, status: { in: activeOrderStatuses } },
       }),
 
       // Order schema — successfully delivered
       this.prisma.order.count({
-        where: { status: OrderStatus.DELIVERED },
+        where: { ...orderScopeWhere, status: OrderStatus.DELIVERED },
       }),
 
       // Order schema — cancelled
       this.prisma.order.count({
-        where: { status: OrderStatus.CANCELLED },
+        where: { ...orderScopeWhere, status: OrderStatus.CANCELLED },
       }),
 
       // Revenue: sum of amounts for all DELIVERED (paid) orders
       this.prisma.order.aggregate({
         _sum: { amount: true },
-        where: { status: OrderStatus.DELIVERED },
+        where: { ...orderScopeWhere, status: OrderStatus.DELIVERED },
       }),
     ]);
 
@@ -1072,6 +1110,161 @@ export class AdminServiceService {
       dropOffWaitMinutes: Number(saved.value),
       updatedAt: saved.updatedAt,
     };
+  }
+
+  // ==========================================
+  // RIDER SUBSCRIPTION CONFIG & PLANS
+  // ==========================================
+  async getSubscriptionConfig() {
+    const setting = await this.prisma.platformSetting.findUnique({
+      where: { key: 'SUBSCRIPTION_GLOBAL_ENABLED' },
+    });
+    return {
+      globalEnabled: setting?.value === 'true',
+      updatedAt: setting?.updatedAt || null,
+    };
+  }
+
+  async updateSubscriptionConfig(dto: UpdateSubscriptionConfigDto) {
+    const saved = await this.prisma.platformSetting.upsert({
+      where: { key: 'SUBSCRIPTION_GLOBAL_ENABLED' },
+      create: {
+        key: 'SUBSCRIPTION_GLOBAL_ENABLED',
+        value: dto.globalEnabled ? 'true' : 'false',
+      },
+      update: {
+        value: dto.globalEnabled ? 'true' : 'false',
+      },
+    });
+    return {
+      globalEnabled: saved.value === 'true',
+      updatedAt: saved.updatedAt,
+    };
+  }
+
+  async updateStateSubscription(stateId: string, dto: UpdateScopeSubscriptionDto) {
+    const state = await this.prisma.state.findUnique({ where: { id: stateId } });
+    if (!state) {
+      throw new NotFoundException(`State ${stateId} not found`);
+    }
+    return this.prisma.state.update({
+      where: { id: stateId },
+      data: {
+        subscriptionEnabled:
+          dto.subscriptionEnabled === undefined ? null : dto.subscriptionEnabled,
+      },
+    });
+  }
+
+  async updateZoneSubscription(zoneId: string, dto: UpdateScopeSubscriptionDto) {
+    const zone = await this.prisma.zone.findUnique({ where: { id: zoneId } });
+    if (!zone) {
+      throw new NotFoundException(`Zone ${zoneId} not found`);
+    }
+    return this.prisma.zone.update({
+      where: { id: zoneId },
+      data: {
+        subscriptionEnabled:
+          dto.subscriptionEnabled === undefined ? null : dto.subscriptionEnabled,
+      },
+      include: { state: { select: { id: true, name: true, code: true } } },
+    });
+  }
+
+  private async ensureStarterSubscriptionPlans() {
+    const count = await this.prisma.subscriptionPlan.count();
+    if (count > 0) return;
+    await this.prisma.subscriptionPlan.createMany({
+      data: [
+        {
+          name: 'Daily Pass',
+          description: 'Keep 100% of every delivery fare for 24 hours (0% platform fee).',
+          durationDays: 1,
+          price: 1500,
+          commissionRate: 100,
+          status: 'ACTIVE',
+        },
+        {
+          name: 'Weekly Pass',
+          description: 'Keep 100% of every delivery fare for 7 days (0% platform fee).',
+          durationDays: 7,
+          price: 8000,
+          commissionRate: 100,
+          status: 'ACTIVE',
+        },
+        {
+          name: 'Monthly Pass',
+          description: 'Keep 100% of every delivery fare for 30 days (0% platform fee).',
+          durationDays: 30,
+          price: 25000,
+          commissionRate: 100,
+          status: 'ACTIVE',
+        },
+      ],
+    });
+  }
+
+  async listSubscriptionPlans(includeInactive = false) {
+    await this.ensureStarterSubscriptionPlans();
+    const plans = await this.prisma.subscriptionPlan.findMany({
+      where: includeInactive ? undefined : { status: 'ACTIVE' },
+      orderBy: [{ durationDays: 'asc' }, { price: 'asc' }],
+    });
+    return plans.map((p) => ({
+      ...p,
+      price: Number(p.price),
+      commissionRate: Number(p.commissionRate),
+    }));
+  }
+
+  async createSubscriptionPlan(dto: CreateSubscriptionPlanDto) {
+    const created = await this.prisma.subscriptionPlan.create({
+      data: {
+        name: dto.name.trim(),
+        description: dto.description?.trim() || null,
+        durationDays: Math.round(Number(dto.durationDays)),
+        price: Number(dto.price),
+        commissionRate: dto.commissionRate !== undefined ? Number(dto.commissionRate) : 100,
+        status: (dto.status || 'ACTIVE').toUpperCase(),
+      },
+    });
+    return {
+      ...created,
+      price: Number(created.price),
+      commissionRate: Number(created.commissionRate),
+    };
+  }
+
+  async updateSubscriptionPlan(id: string, dto: UpdateSubscriptionPlanDto) {
+    const existing = await this.prisma.subscriptionPlan.findUnique({ where: { id } });
+    if (!existing) {
+      throw new NotFoundException(`Subscription plan ${id} not found`);
+    }
+    const updated = await this.prisma.subscriptionPlan.update({
+      where: { id },
+      data: {
+        ...(dto.name !== undefined && { name: dto.name.trim() }),
+        ...(dto.description !== undefined && { description: dto.description?.trim() || null }),
+        ...(dto.durationDays !== undefined && { durationDays: Math.round(Number(dto.durationDays)) }),
+        ...(dto.price !== undefined && { price: Number(dto.price) }),
+        ...(dto.commissionRate !== undefined && { commissionRate: Number(dto.commissionRate) }),
+        ...(dto.status !== undefined && { status: dto.status.toUpperCase() }),
+      },
+    });
+    return {
+      ...updated,
+      price: Number(updated.price),
+      commissionRate: Number(updated.commissionRate),
+    };
+  }
+
+  async deleteSubscriptionPlan(id: string) {
+    const existing = await this.prisma.subscriptionPlan.findUnique({ where: { id } });
+    if (!existing) {
+      throw new NotFoundException(`Subscription plan ${id} not found`);
+    }
+    await this.prisma.subscriptionPlan.delete({ where: { id } });
+    return { id, deleted: true };
   }
 
   // ==========================================

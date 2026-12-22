@@ -1,5 +1,5 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsString, IsNotEmpty, IsNumber, IsEnum, IsOptional, Min, Max } from 'class-validator';
+import { IsString, IsNotEmpty, IsNumber, IsEnum, IsOptional, Min, Max, IsBoolean, ValidateIf } from 'class-validator';
 import { Type } from 'class-transformer';
 
 export class CreateStateDto {
@@ -160,4 +160,96 @@ export class UpdateDropOffSettingsDto {
   @Min(1)
   @Max(60)
   dropOffWaitMinutes: number;
+}
+
+export class UpdateSubscriptionConfigDto {
+  @ApiProperty({ example: true })
+  @IsBoolean()
+  globalEnabled: boolean;
+}
+
+export class UpdateScopeSubscriptionDto {
+  @ApiProperty({ example: true, nullable: true, required: false })
+  @ValidateIf((o) => o.subscriptionEnabled !== null && o.subscriptionEnabled !== undefined)
+  @IsBoolean()
+  @IsOptional()
+  subscriptionEnabled?: boolean | null;
+}
+
+export class CreateSubscriptionPlanDto {
+  @ApiProperty({ example: 'Weekly Pass' })
+  @IsString()
+  @IsNotEmpty()
+  name: string;
+
+  @ApiProperty({ required: false })
+  @IsString()
+  @IsOptional()
+  description?: string;
+
+  @ApiProperty({ example: 7 })
+  @Type(() => Number)
+  @IsNumber()
+  @Min(1)
+  @Max(3650)
+  durationDays: number;
+
+  @ApiProperty({ example: 8000 })
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  price: number;
+
+  @ApiProperty({ example: 100, required: false })
+  @Type(() => Number)
+  @IsNumber()
+  @Min(1)
+  @Max(100)
+  @IsOptional()
+  commissionRate?: number;
+
+  @ApiProperty({ example: 'ACTIVE', required: false })
+  @IsString()
+  @IsOptional()
+  status?: string;
+}
+
+export class UpdateSubscriptionPlanDto {
+  @ApiProperty({ required: false })
+  @IsString()
+  @IsOptional()
+  name?: string;
+
+  @ApiProperty({ required: false })
+  @IsString()
+  @IsOptional()
+  description?: string;
+
+  @ApiProperty({ required: false })
+  @Type(() => Number)
+  @IsNumber()
+  @Min(1)
+  @Max(3650)
+  @IsOptional()
+  durationDays?: number;
+
+  @ApiProperty({ required: false })
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  @IsOptional()
+  price?: number;
+
+  @ApiProperty({ required: false })
+  @Type(() => Number)
+  @IsNumber()
+  @Min(1)
+  @Max(100)
+  @IsOptional()
+  commissionRate?: number;
+
+  @ApiProperty({ required: false })
+  @IsString()
+  @IsOptional()
+  status?: string;
 }

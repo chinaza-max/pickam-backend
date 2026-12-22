@@ -43,4 +43,9 @@ export class RegisterDto {
   @IsString()
   @IsOptional()
   licenseNo?: string;
+
+  @ApiProperty({ example: 'state-uuid-1234', required: false, description: 'Rider operating state ID' })
+  @IsString()
+  @IsOptional()
+  stateId?: string;
 }

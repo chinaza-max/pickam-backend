@@ -25,7 +25,10 @@ import {
   AdminUpdateUserDto,
   CreateAdminDto,
   AssignRoleDto,
+  AssignAdminStateDto,
   CreateRoleDto,
+  UpdateScopeSubscriptionDto,
+  SubscribeRiderDto,
 } from 'libs/dto';
 import * as crypto from 'crypto';
 import * as bcrypt from 'bcrypt';
@@ -117,12 +120,24 @@ export class UserServiceService implements OnModuleInit {
       });
 
       if (dto.role === UserRole.RIDER) {
+        let validStateId: string | null = null;
+        if (dto.stateId?.trim()) {
+          const st = await tx.state.findUnique({
+            where: { id: dto.stateId.trim() },
+            select: { id: true },
+          });
+          if (!st) {
+            throw new BadRequestException('Selected operating state not found');
+          }
+          validStateId = st.id;
+        }
         await tx.riderProfile.create({
           data: {
             userId: newUser.id,
             vehicleType: dto.vehicleType || 'BIKE',
             vehiclePlate: dto.vehiclePlate || 'N/A',
             licenseNo: dto.licenseNo || 'N/A',
+            stateId: validStateId,
             status: RiderStatus.OFFLINE,
           },
         });
@@ -218,7 +233,16 @@ export class UserServiceService implements OnModuleInit {
       data: { lastLoginAt: new Date() },
     });
 
-    const token = await this.generateToken(user.id, user.email, user.role);
+    const effectiveStateId =
+      user.role.toUpperCase() === UserRole.SUPER_ADMIN ? null : user.assignedStateId || null;
+    const assignedState = effectiveStateId
+      ? await this.prisma.state.findUnique({
+          where: { id: effectiveStateId },
+          select: { id: true, name: true, code: true },
+        })
+      : null;
+
+    const token = await this.generateToken(user.id, user.email, user.role, effectiveStateId);
     const isAdmin = isRoleAdmin(user.role);
     const expiresIn = isAdmin
       ? (process.env.JWT_ADMIN_EXPIRATION || '24h')
@@ -230,6 +254,8 @@ export class UserServiceService implements OnModuleInit {
         email: user.email,
         role: user.role,
         isVerified: user.isVerified,
+        assignedStateId: effectiveStateId,
+        assignedState,
         firstName: user.profile?.firstName,
         lastName: user.profile?.lastName,
         phoneNumber: user.profile?.phoneNumber,
@@ -268,15 +294,43 @@ export class UserServiceService implements OnModuleInit {
       }
     }
 
+    const effectiveStateId =
+      user.role.toUpperCase() === UserRole.SUPER_ADMIN ? null : user.assignedStateId || null;
+    const assignedState = effectiveStateId
+      ? await this.prisma.state.findUnique({
+          where: { id: effectiveStateId },
+          select: { id: true, name: true, code: true },
+        })
+      : null;
+
+    const subscriptionSummary =
+      user.role === UserRole.RIDER
+        ? await this.getRiderSubscriptionStatus(userId)
+        : null;
+
+    const riderOperatingState =
+      user.role === UserRole.RIDER && riderProfile?.stateId
+        ? await this.prisma.state.findUnique({
+            where: { id: riderProfile.stateId },
+            select: { id: true, name: true, code: true },
+          })
+        : null;
+
     return {
       id: user.id,
       email: user.email,
       role: user.role,
       isVerified: user.isVerified,
       status: user.status,
+      assignedStateId: effectiveStateId,
+      assignedState,
+      stateId: riderOperatingState?.id || riderProfile?.stateId || null,
+      stateName: riderOperatingState?.name || null,
+      operatingState: riderOperatingState,
       profile: user.profile,
       riderProfile,
       zones,
+      subscription: subscriptionSummary,
     };
   }
 
@@ -297,9 +351,24 @@ export class UserServiceService implements OnModuleInit {
       throw new NotFoundException('Rider profile not found');
     }
 
+    const updateData: any = { ...dto };
+    if (dto.stateId !== undefined) {
+      const nextStateId = dto.stateId?.trim() || null;
+      if (nextStateId) {
+        const st = await this.prisma.state.findUnique({
+          where: { id: nextStateId },
+          select: { id: true },
+        });
+        if (!st) {
+          throw new NotFoundException(`State '${nextStateId}' not found`);
+        }
+      }
+      updateData.stateId = nextStateId;
+    }
+
     const updated = await this.prisma.riderProfile.update({
       where: { userId },
-      data: dto,
+      data: updateData,
     });
 
     return updated;
@@ -321,12 +390,356 @@ export class UserServiceService implements OnModuleInit {
     };
   }
 
-  async findAllRiders(query: PaginationQueryDto) {
+  private async resolveRiderSubscriptionMap(riderIds: string[]) {
+    const globalSetting = await this.prisma.platformSetting.findUnique({
+      where: { key: 'SUBSCRIPTION_GLOBAL_ENABLED' },
+    });
+    const globalEnabled = globalSetting?.value === 'true';
+
+    if (riderIds.length === 0) {
+      return { globalEnabled, byRider: new Map<string, any>() };
+    }
+
+    const now = new Date();
+    const [profiles, riderZones, activeSubs] = await Promise.all([
+      this.prisma.riderProfile.findMany({
+        where: { userId: { in: riderIds } },
+        select: { userId: true, stateId: true, subscriptionEnabled: true },
+      }),
+      this.prisma.riderZone.findMany({
+        where: { riderId: { in: riderIds } },
+      }),
+      this.prisma.riderSubscription.findMany({
+        where: {
+          riderId: { in: riderIds },
+          status: 'ACTIVE',
+          endsAt: { gt: now },
+        },
+        orderBy: { endsAt: 'desc' },
+      }),
+    ]);
+
+    const directStateIds = Array.from(
+      new Set(profiles.map((p) => p.stateId).filter((id): id is string => Boolean(id))),
+    );
+    const zoneIds = Array.from(new Set(riderZones.map((rz) => rz.zoneId)));
+    const [zones, directStates] = await Promise.all([
+      zoneIds.length > 0
+        ? this.prisma.zone.findMany({
+            where: { id: { in: zoneIds } },
+            include: { state: { select: { id: true, name: true, code: true, subscriptionEnabled: true } } },
+          })
+        : Promise.resolve([]),
+      directStateIds.length > 0
+        ? this.prisma.state.findMany({
+            where: { id: { in: directStateIds } },
+            select: { id: true, name: true, code: true, subscriptionEnabled: true },
+          })
+        : Promise.resolve([]),
+    ]);
+
+    const directStateMap = new Map<string, any>(
+      directStates.map((s) => [s.id, s] as [string, any]),
+    );
+
+    const zoneMap = new Map<string, any>(
+      zones.map((z) => [z.id, z] as [string, any]),
+    );
+    const profileMap = new Map(profiles.map((p) => [p.userId, p]));
+    const subMap = new Map<string, any>();
+    for (const s of activeSubs) {
+      if (!subMap.has(s.riderId)) subMap.set(s.riderId, s);
+    }
+
+    const zonesByRider = new Map<string, any[]>();
+    for (const rz of riderZones) {
+      const z = zoneMap.get(rz.zoneId);
+      if (!z) continue;
+      const arr = zonesByRider.get(rz.riderId) || [];
+      arr.push(z);
+      zonesByRider.set(rz.riderId, arr);
+    }
+
+    const byRider = new Map<string, any>();
+    for (const rId of riderIds) {
+      const rp = profileMap.get(rId);
+      const rZones = zonesByRider.get(rId) || [];
+      const activeSub = subMap.get(rId) || null;
+
+      let allowed = globalEnabled;
+      let source: 'RIDER' | 'ZONE' | 'STATE' | 'GLOBAL' = 'GLOBAL';
+
+      if (rp && rp.subscriptionEnabled !== null && rp.subscriptionEnabled !== undefined) {
+        allowed = rp.subscriptionEnabled;
+        source = 'RIDER';
+      } else {
+        const zoneOverrides = rZones
+          .map((z) => z.subscriptionEnabled)
+          .filter((v): v is boolean => v !== null && v !== undefined);
+        if (zoneOverrides.length > 0) {
+          allowed = zoneOverrides.some((v) => v === true);
+          source = 'ZONE';
+        } else {
+          const stateOverrides = rZones
+            .map((z) => z.state?.subscriptionEnabled)
+            .filter((v): v is boolean => v !== null && v !== undefined);
+          const directState = rp?.stateId ? directStateMap.get(rp.stateId) : null;
+          if (stateOverrides.length > 0) {
+            allowed = stateOverrides.some((v) => v === true);
+            source = 'STATE';
+          } else if (directState && directState.subscriptionEnabled !== null && directState.subscriptionEnabled !== undefined) {
+            allowed = directState.subscriptionEnabled;
+            source = 'STATE';
+          }
+        }
+      }
+
+      const primaryZone = rZones[0] || null;
+      const directState = rp?.stateId ? directStateMap.get(rp.stateId) : null;
+      byRider.set(rId, {
+        allowed,
+        source,
+        riderOverride: rp?.subscriptionEnabled ?? null,
+        zones: rZones.map((z) => ({
+          id: z.id,
+          name: z.name,
+          stateId: z.stateId,
+          stateName: z.state?.name || null,
+        })),
+        stateId: directState?.id || primaryZone?.stateId || null,
+        stateName: directState?.name || primaryZone?.state?.name || null,
+        hasActiveSubscription: Boolean(activeSub),
+        activeSubscription: activeSub
+          ? {
+              id: activeSub.id,
+              planId: activeSub.planId,
+              planName: activeSub.planName,
+              price: Number(activeSub.price),
+              durationDays: activeSub.durationDays,
+              commissionRate: Number(activeSub.commissionRate),
+              startsAt: activeSub.startsAt,
+              endsAt: activeSub.endsAt,
+              status: activeSub.status,
+            }
+          : null,
+      });
+    }
+
+    return { globalEnabled, byRider };
+  }
+
+  async getRiderSubscriptionStatus(riderId: string) {
+    const [{ globalEnabled, byRider }, history, plans] = await Promise.all([
+      this.resolveRiderSubscriptionMap([riderId]),
+      this.prisma.riderSubscription.findMany({
+        where: { riderId },
+        orderBy: { createdAt: 'desc' },
+        take: 10,
+      }),
+      this.prisma.subscriptionPlan.findMany({
+        where: { status: 'ACTIVE' },
+        orderBy: [{ durationDays: 'asc' }, { price: 'asc' }],
+      }),
+    ]);
+
+    const info = byRider.get(riderId) || {
+      allowed: globalEnabled,
+      source: 'GLOBAL',
+      riderOverride: null,
+      activeSubscription: null,
+      hasActiveSubscription: false,
+    };
+
+    return {
+      allowed: info.allowed,
+      source: info.source,
+      riderOverride: info.riderOverride,
+      globalEnabled,
+      hasActiveSubscription: info.hasActiveSubscription,
+      activeSubscription: info.activeSubscription,
+      history: history.map((h) => ({
+        ...h,
+        price: Number(h.price),
+        commissionRate: Number(h.commissionRate),
+      })),
+      plans: plans.map((p) => ({
+        ...p,
+        price: Number(p.price),
+        commissionRate: Number(p.commissionRate),
+      })),
+    };
+  }
+
+  async subscribeRider(riderId: string, dto: SubscribeRiderDto) {
+    const access = await this.resolveRiderSubscriptionMap([riderId]);
+    const info = access.byRider.get(riderId);
+    if (!info?.allowed) {
+      throw new ForbiddenException(
+        'Subscriptions are currently disabled for your account or region.',
+      );
+    }
+
+    const plan = await this.prisma.subscriptionPlan.findUnique({
+      where: { id: dto.planId },
+    });
+    if (!plan || plan.status !== 'ACTIVE') {
+      throw new NotFoundException('Subscription plan not found or inactive');
+    }
+
+    const price = Number(plan.price);
+    if (price > 0) {
+      const walletServiceUrl = process.env.WALLET_SERVICE_URL || 'http://localhost:3002';
+      try {
+        await firstValueFrom(
+          this.httpService.post(`${walletServiceUrl}/wallets/deduct`, {
+            userId: riderId,
+            amount: price,
+            reference: `sub_${riderId}_${Date.now()}`,
+            description: `Rider subscription: ${plan.name} (${plan.durationDays}d)`,
+          }),
+        );
+      } catch (err: any) {
+        const msg =
+          err?.response?.data?.message ||
+          err?.message ||
+          'Insufficient wallet balance to subscribe';
+        throw new BadRequestException(msg);
+      }
+    }
+
+    const now = new Date();
+    const existingActive = info.activeSubscription;
+    const baseStart =
+      existingActive && new Date(existingActive.endsAt) > now
+        ? new Date(existingActive.endsAt)
+        : now;
+    const endsAt = new Date(
+      baseStart.getTime() + plan.durationDays * 24 * 60 * 60 * 1000,
+    );
+
+    if (existingActive) {
+      await this.prisma.riderSubscription.update({
+        where: { id: existingActive.id },
+        data: { status: 'EXPIRED' },
+      });
+    }
+
+    const created = await this.prisma.riderSubscription.create({
+      data: {
+        riderId,
+        planId: plan.id,
+        planName: plan.name,
+        price: plan.price,
+        durationDays: plan.durationDays,
+        commissionRate: plan.commissionRate,
+        status: 'ACTIVE',
+        startsAt: now,
+        endsAt,
+      },
+    });
+
+    const status = await this.getRiderSubscriptionStatus(riderId);
+    return {
+      message: `Subscribed to ${plan.name} until ${endsAt.toLocaleDateString()}`,
+      subscription: {
+        ...created,
+        price: Number(created.price),
+        commissionRate: Number(created.commissionRate),
+      },
+      ...status,
+    };
+  }
+
+  async setRiderSubscriptionOverride(
+    riderId: string,
+    dto: UpdateScopeSubscriptionDto,
+  ) {
+    const rp = await this.prisma.riderProfile.findUnique({ where: { userId: riderId } });
+    if (!rp) {
+      throw new NotFoundException('Rider profile not found');
+    }
+    const updated = await this.prisma.riderProfile.update({
+      where: { userId: riderId },
+      data: {
+        subscriptionEnabled:
+          dto.subscriptionEnabled === undefined ? null : dto.subscriptionEnabled,
+      },
+    });
+    const status = await this.getRiderSubscriptionStatus(riderId);
+    return {
+      userId: riderId,
+      subscriptionEnabled: updated.subscriptionEnabled,
+      subscriptionAllowed: status.allowed,
+      subscriptionSource: status.source,
+    };
+  }
+
+  async setRiderOperatingState(riderId: string, stateId: string | null) {
+    const rp = await this.prisma.riderProfile.findUnique({ where: { userId: riderId } });
+    if (!rp) {
+      throw new NotFoundException('Rider profile not found');
+    }
+    const nextStateId = stateId?.trim() || null;
+    let state: { id: string; name: string; code: string } | null = null;
+    if (nextStateId) {
+      state = await this.prisma.state.findUnique({
+        where: { id: nextStateId },
+        select: { id: true, name: true, code: true },
+      });
+      if (!state) {
+        throw new NotFoundException(`State '${nextStateId}' not found`);
+      }
+    }
+    await this.prisma.riderProfile.update({
+      where: { userId: riderId },
+      data: { stateId: nextStateId },
+    });
+    return {
+      userId: riderId,
+      stateId: nextStateId,
+      stateName: state?.name || null,
+      state,
+    };
+  }
+
+  async findAllRiders(
+    query: PaginationQueryDto & {
+      stateId?: string;
+      zoneId?: string;
+      subscriptionStatus?: string;
+    },
+    adminStateId?: string,
+  ) {
     const page = Number(query.page) || 1;
     const limit = Number(query.limit) || 50;
     const skip = (page - 1) * limit;
 
     const rawStatus = (query.status || "").toLowerCase().trim();
+    const effectiveStateId = adminStateId || (query.stateId && query.stateId !== 'all' ? query.stateId : undefined);
+    const filterZoneId = query.zoneId && query.zoneId !== 'all' ? query.zoneId : undefined;
+    const filterSubStatus = (query.subscriptionStatus || '').toLowerCase().trim();
+
+    let zoneScopedRiderIds: string[] | null = null;
+    if (filterZoneId) {
+      const rz = await this.prisma.riderZone.findMany({
+        where: { zoneId: filterZoneId },
+        select: { riderId: true },
+      });
+      zoneScopedRiderIds = Array.from(new Set(rz.map((r) => r.riderId)));
+    } else if (effectiveStateId) {
+      const stateZones = await this.prisma.zone.findMany({
+        where: { stateId: effectiveStateId },
+        select: { id: true },
+      });
+      const zIds = stateZones.map((z) => z.id);
+      const rz = zIds.length > 0
+        ? await this.prisma.riderZone.findMany({
+            where: { zoneId: { in: zIds } },
+            select: { riderId: true },
+          })
+        : [];
+      zoneScopedRiderIds = Array.from(new Set(rz.map((r) => r.riderId)));
+    }
 
     const riderProfileWhere: any = {};
     if (rawStatus === "online") {
@@ -334,28 +747,36 @@ export class UserServiceService implements OnModuleInit {
     } else if (rawStatus === "offline") {
       riderProfileWhere.status = "OFFLINE";
     }
+    if (filterZoneId && zoneScopedRiderIds !== null) {
+      riderProfileWhere.userId = { in: zoneScopedRiderIds };
+    } else if (effectiveStateId) {
+      riderProfileWhere.OR = [
+        { stateId: effectiveStateId },
+        ...(zoneScopedRiderIds && zoneScopedRiderIds.length > 0
+          ? [{ userId: { in: zoneScopedRiderIds } }]
+          : []),
+      ];
+    }
 
-    const [riderProfiles, totalProfiles] = await Promise.all([
-      this.prisma.riderProfile.findMany({
-        where: riderProfileWhere,
-        skip,
-        take: limit,
-        orderBy: { createdAt: "desc" },
-      }),
-      this.prisma.riderProfile.count({ where: riderProfileWhere }),
-    ]);
+    const riderProfiles = await this.prisma.riderProfile.findMany({
+      where: riderProfileWhere,
+      orderBy: { createdAt: "desc" },
+    });
 
     const userIds = riderProfiles.map((rp) => rp.userId);
 
-    const users = await this.prisma.user.findMany({
-      where: {
-        id: { in: userIds },
-        deletedAt: null,
-      },
-      include: {
-        profile: true,
-      },
-    });
+    const [users, subAccess] = await Promise.all([
+      this.prisma.user.findMany({
+        where: {
+          id: { in: userIds },
+          deletedAt: null,
+        },
+        include: {
+          profile: true,
+        },
+      }),
+      this.resolveRiderSubscriptionMap(userIds),
+    ]);
     const userMap = new Map(users.map((u) => [u.id, u]));
 
     let deliveryMap = new Map();
@@ -402,6 +823,15 @@ export class UserServiceService implements OnModuleInit {
       const isVerified = Boolean(user.isVerified);
       const deliveries = deliveryMap.get(rp.userId) || 0;
 
+      const subInfo = subAccess.byRider.get(rp.userId);
+      const hasActiveSub = Boolean(subInfo?.hasActiveSubscription);
+      const subAllowed = Boolean(subInfo?.allowed);
+
+      if (filterSubStatus === 'subscribed' && !hasActiveSub) continue;
+      if (filterSubStatus === 'unsubscribed' && hasActiveSub) continue;
+      if (filterSubStatus === 'allowed' && !subAllowed) continue;
+      if (filterSubStatus === 'disabled' && subAllowed) continue;
+
       result.push({
         id: rp.userId,
         userId: rp.userId,
@@ -427,10 +857,20 @@ export class UserServiceService implements OnModuleInit {
         payoutType: (rp.payoutType || "PERCENTAGE").toUpperCase(),
         commissionRate: rp.commissionRate !== null && rp.commissionRate !== undefined ? Number(rp.commissionRate) : 80,
         monthlySalary: rp.monthlySalary !== null && rp.monthlySalary !== undefined ? Number(rp.monthlySalary) : null,
+        zones: subInfo?.zones || [],
+        stateId: subInfo?.stateId || null,
+        stateName: subInfo?.stateName || null,
+        subscriptionEnabled: subInfo?.riderOverride ?? null,
+        subscriptionAllowed: subAllowed,
+        subscriptionSource: subInfo?.source || 'GLOBAL',
+        hasActiveSubscription: hasActiveSub,
+        activeSubscription: subInfo?.activeSubscription || null,
       });
     }
 
-    return buildPaginatedResponse(result, totalProfiles, page, limit);
+    const total = result.length;
+    const paged = result.slice(skip, skip + limit);
+    return buildPaginatedResponse(paged, total, page, limit);
   }
 
   async updateRiderPayoutSettings(
@@ -1369,8 +1809,13 @@ export class UserServiceService implements OnModuleInit {
     return { message: "Password has been reset successfully. Please log in with your new password.", success: true };
   }
 
-  private async generateToken(userId: string, email: string, role: string) {
-    const payload = { sub: userId, email, role };
+  private async generateToken(
+    userId: string,
+    email: string,
+    role: string,
+    assignedStateId: string | null = null,
+  ) {
+    const payload = { sub: userId, email, role, assignedStateId };
     const isAdmin = isRoleAdmin(role);
     const expiresIn: any = isAdmin
       ? (process.env.JWT_ADMIN_EXPIRATION || '24h')
@@ -1436,6 +1881,19 @@ export class UserServiceService implements OnModuleInit {
       );
     }
 
+    let assignedState: { id: string; name: string; code: string } | null = null;
+    const requestedStateId =
+      requestedRole === UserRole.SUPER_ADMIN ? null : dto.assignedStateId?.trim() || null;
+    if (requestedStateId) {
+      assignedState = await this.prisma.state.findUnique({
+        where: { id: requestedStateId },
+        select: { id: true, name: true, code: true },
+      });
+      if (!assignedState) {
+        throw new NotFoundException(`State '${requestedStateId}' not found`);
+      }
+    }
+
     const hashedPassword = await this.auth.hashPassword(dto.password);
 
     const user = await this.prisma.$transaction(async (tx) => {
@@ -1444,6 +1902,7 @@ export class UserServiceService implements OnModuleInit {
           email: cleanEmail,
           password: hashedPassword,
           role: requestedRole,
+          assignedStateId: requestedStateId,
           status: 'ACTIVE',
           isVerified: true,
           profile: {
@@ -1470,6 +1929,8 @@ export class UserServiceService implements OnModuleInit {
         role: user.role,
         status: user.status,
         isVerified: user.isVerified,
+        assignedStateId: user.assignedStateId,
+        assignedState,
         createdAt: user.createdAt,
         profile: user.profile,
       },
@@ -1537,18 +1998,69 @@ export class UserServiceService implements OnModuleInit {
       this.prisma.user.count({ where }),
     ]);
 
+    const stateIds = Array.from(
+      new Set(admins.map((u) => u.assignedStateId).filter((id): id is string => Boolean(id))),
+    );
+    const states = stateIds.length > 0
+      ? await this.prisma.state.findMany({
+          where: { id: { in: stateIds } },
+          select: { id: true, name: true, code: true },
+        })
+      : [];
+    const stateMap = new Map(states.map((s) => [s.id, s]));
+
     const sanitized = admins.map((u) => ({
       id: u.id,
       email: u.email,
       role: u.role,
       status: u.status,
       isVerified: u.isVerified,
+      assignedStateId: u.assignedStateId || null,
+      assignedState: u.assignedStateId ? stateMap.get(u.assignedStateId) || null : null,
       lastLoginAt: u.lastLoginAt,
       createdAt: u.createdAt,
       profile: u.profile,
     }));
 
     return buildPaginatedResponse(sanitized, total, page, limit);
+  }
+
+  async assignAdminState(id: string, dto: AssignAdminStateDto) {
+    const user = await this.prisma.user.findFirst({
+      where: { id, deletedAt: null },
+      include: { profile: true },
+    });
+    if (!user) {
+      throw new NotFoundException('Administrator account not found');
+    }
+    const nextStateId = dto.assignedStateId?.trim() || null;
+    let assignedState: { id: string; name: string; code: string } | null = null;
+    if (nextStateId) {
+      assignedState = await this.prisma.state.findUnique({
+        where: { id: nextStateId },
+        select: { id: true, name: true, code: true },
+      });
+      if (!assignedState) {
+        throw new NotFoundException(`State '${nextStateId}' not found`);
+      }
+    }
+    const updated = await this.prisma.user.update({
+      where: { id },
+      data: { assignedStateId: nextStateId },
+      include: { profile: true },
+    });
+    return {
+      message: assignedState
+        ? `Administrator scoped to ${assignedState.name}`
+        : 'Administrator given global (all states) access',
+      admin: {
+        id: updated.id,
+        email: updated.email,
+        role: updated.role,
+        assignedStateId: updated.assignedStateId,
+        assignedState,
+      },
+    };
   }
 
   async getAdminById(id: string) {

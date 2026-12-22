@@ -7,6 +7,7 @@ import {
   Delete,
   Param,
   Query,
+  Headers,
   UseGuards,
 } from '@nestjs/common';
 import { UserServiceService } from './user-service.service';
@@ -27,7 +28,10 @@ import {
   AdminUpdateUserDto,
   CreateAdminDto,
   AssignRoleDto,
+  AssignAdminStateDto,
   CreateRoleDto,
+  UpdateScopeSubscriptionDto,
+  SubscribeRiderDto,
 } from 'libs/dto';
 import { PaginationQueryDto } from 'libs/common';
 
@@ -150,6 +154,47 @@ export class UserServiceController {
     return this.userService.updateRiderProfile(id, dto);
   }
 
+  @Get('riders/subscription')
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(UserRole.RIDER)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Get rider subscription access, active plan, and available plans' })
+  async getRiderSubscription(@CurrentUser('id') id: string) {
+    return this.userService.getRiderSubscriptionStatus(id);
+  }
+
+  @Post('riders/subscription/subscribe')
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(UserRole.RIDER)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Subscribe rider to a daily/weekly/monthly plan using wallet balance' })
+  async subscribeRider(
+    @CurrentUser('id') id: string,
+    @Body() dto: SubscribeRiderDto,
+  ) {
+    return this.userService.subscribeRider(id, dto);
+  }
+
+  @Put('admin/riders/:userId/subscription')
+  @Public()
+  @ApiOperation({ summary: 'Admin: Override subscription access for a single rider' })
+  async setRiderSubscriptionOverride(
+    @Param('userId') userId: string,
+    @Body() dto: UpdateScopeSubscriptionDto,
+  ) {
+    return this.userService.setRiderSubscriptionOverride(userId, dto);
+  }
+
+  @Put('admin/riders/:userId/state')
+  @Public()
+  @ApiOperation({ summary: 'Admin: Set or update a rider operating state' })
+  async setRiderOperatingState(
+    @Param('userId') userId: string,
+    @Body('stateId') stateId: string | null,
+  ) {
+    return this.userService.setRiderOperatingState(userId, stateId ?? null);
+  }
+
   // Internal endpoints for other services
   @Get('users/:id')
   @Public()
@@ -160,9 +205,17 @@ export class UserServiceController {
 
   @Get('riders')
   @Public()
-  @ApiOperation({ summary: 'Internal/Admin: list all riders' })
-  async findAllRiders(@Query() query: PaginationQueryDto) {
-    return this.userService.findAllRiders(query);
+  @ApiOperation({ summary: 'Internal/Admin: list all riders (supports stateId, zoneId, subscriptionStatus)' })
+  async findAllRiders(
+    @Query()
+    query: PaginationQueryDto & {
+      stateId?: string;
+      zoneId?: string;
+      subscriptionStatus?: string;
+    },
+    @Headers('x-admin-state-id') adminStateId?: string,
+  ) {
+    return this.userService.findAllRiders(query, adminStateId || undefined);
   }
 
   @Post('riders/:userId/zones')
@@ -329,6 +382,16 @@ export class UserServiceController {
   @ApiOperation({ summary: 'Admin: Assign/update a user account role' })
   async assignUserRole(@Param('id') id: string, @Body() dto: AssignRoleDto) {
     return this.userService.assignRole(id, dto);
+  }
+
+  @Put('admin/admins/:id/state')
+  @Public()
+  @ApiOperation({ summary: 'Admin: Assign or clear regional state scope for an administrator' })
+  async assignAdminState(
+    @Param('id') id: string,
+    @Body() dto: AssignAdminStateDto,
+  ) {
+    return this.userService.assignAdminState(id, dto);
   }
 
   @Delete('admin/admins/:id')

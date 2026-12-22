@@ -7,6 +7,7 @@ import {
   Delete,
   Param,
   Query,
+  Headers,
   UseGuards,
   BadRequestException,
 } from '@nestjs/common';
@@ -19,6 +20,10 @@ import {
   CreateDropOffPartnerDto,
   UpdateDropOffPartnerDto,
   UpdateDropOffSettingsDto,
+  UpdateSubscriptionConfigDto,
+  UpdateScopeSubscriptionDto,
+  CreateSubscriptionPlanDto,
+  UpdateSubscriptionPlanDto,
 } from './dto/admin.dto';
 import { AuthGuard, RolesGuard } from 'libs/guards';
 import { Public, Roles } from 'libs/decorators';
@@ -99,8 +104,11 @@ export class AdminServiceController {
   @Get('zones')
   @Public()
   @ApiOperation({ summary: 'List all delivery zones (filter by stateId)' })
-  async listZones(@Query() query: PaginationQueryDto & { stateId?: string }) {
-    return this.adminService.listZones(query);
+  async listZones(
+    @Query() query: PaginationQueryDto & { stateId?: string },
+    @Headers('x-admin-state-id') adminStateId?: string,
+  ) {
+    return this.adminService.listZones(query, adminStateId || undefined);
   }
 
   @Post('landmarks')
@@ -186,8 +194,8 @@ export class AdminServiceController {
   @Roles(UserRole.ADMIN)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Get admin dashboard analytics (Admin only)' })
-  async getDashboard() {
-    return this.adminService.getDashboardStats();
+  async getDashboard(@Headers('x-admin-state-id') adminStateId?: string) {
+    return this.adminService.getDashboardStats(adminStateId || undefined);
   }
 
   @Get('dashboard/revenue-chart')
@@ -283,6 +291,88 @@ export class AdminServiceController {
   @ApiOperation({ summary: 'Update rider arrival wait countdown minutes (Admin only)' })
   async updateDropOffSettings(@Body() dto: UpdateDropOffSettingsDto) {
     return this.adminService.updateDropOffSettings(dto);
+  }
+
+  // ==========================================
+  // RIDER SUBSCRIPTION SETTINGS & PLANS
+  // ==========================================
+  @Get('subscriptions/config')
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Get global rider subscription toggle (Admin only)' })
+  async getSubscriptionConfig() {
+    return this.adminService.getSubscriptionConfig();
+  }
+
+  @Put('subscriptions/config')
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Turn rider subscriptions ON or OFF globally (Admin only)' })
+  async updateSubscriptionConfig(@Body() dto: UpdateSubscriptionConfigDto) {
+    return this.adminService.updateSubscriptionConfig(dto);
+  }
+
+  @Put('states/:id/subscription')
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Override subscription access for a State (Admin only)' })
+  async updateStateSubscription(
+    @Param('id') id: string,
+    @Body() dto: UpdateScopeSubscriptionDto,
+  ) {
+    return this.adminService.updateStateSubscription(id, dto);
+  }
+
+  @Put('zones/:id/subscription')
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Override subscription access for a Zone (Admin only)' })
+  async updateZoneSubscription(
+    @Param('id') id: string,
+    @Body() dto: UpdateScopeSubscriptionDto,
+  ) {
+    return this.adminService.updateZoneSubscription(id, dto);
+  }
+
+  @Public()
+  @Get('subscription-plans')
+  @ApiOperation({ summary: 'List rider subscription plans' })
+  async listSubscriptionPlans(@Query('includeInactive') includeInactive?: string) {
+    return this.adminService.listSubscriptionPlans(includeInactive === 'true');
+  }
+
+  @Post('subscription-plans')
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Create a rider subscription plan (Admin only)' })
+  async createSubscriptionPlan(@Body() dto: CreateSubscriptionPlanDto) {
+    return this.adminService.createSubscriptionPlan(dto);
+  }
+
+  @Put('subscription-plans/:id')
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Update a rider subscription plan (Admin only)' })
+  async updateSubscriptionPlan(
+    @Param('id') id: string,
+    @Body() dto: UpdateSubscriptionPlanDto,
+  ) {
+    return this.adminService.updateSubscriptionPlan(id, dto);
+  }
+
+  @Delete('subscription-plans/:id')
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Delete a rider subscription plan (Admin only)' })
+  async deleteSubscriptionPlan(@Param('id') id: string) {
+    return this.adminService.deleteSubscriptionPlan(id);
   }
 
   // ==========================================
