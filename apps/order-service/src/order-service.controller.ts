@@ -18,6 +18,7 @@ import {
   RespondNegotiationDto,
   UpdateDropOffPreferenceDto,
   UpdateOrderProofDto,
+  ConfirmThirdPartyDropOffDto,
 } from './dto/update-order.dto';
 import { AuthGuard, RolesGuard } from 'libs/guards';
 import { CurrentUser, Roles } from 'libs/decorators';
@@ -154,6 +155,23 @@ export class OrderServiceController {
     @CurrentUser('role') role: string,
   ) {
     return this.orderService.startArrivalWait(orderId, userId, role);
+  }
+
+  @Post(':id/confirm-third-party-dropoff')
+  @ApiOperation({ summary: 'Confirm parcel dropped off at third-party partner using 4-digit code (releases payout immediately)' })
+  async confirmThirdPartyDropOff(
+    @Param('id') orderId: string,
+    @CurrentUser('id') userId: string,
+    @CurrentUser('role') role: string,
+    @Body() dto: ConfirmThirdPartyDropOffDto,
+  ) {
+    return this.orderService.confirmThirdPartyDropOff(
+      orderId,
+      userId,
+      role,
+      dto.code,
+      dto.partnerId,
+    );
   }
 
   @Post(':id/proof')

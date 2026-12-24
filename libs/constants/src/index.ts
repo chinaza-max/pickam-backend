@@ -1,6 +1,7 @@
 export enum UserRole {
   CUSTOMER = 'CUSTOMER',
   RIDER = 'RIDER',
+  DROP_OFF_PARTNER = 'DROP_OFF_PARTNER',
   ADMIN = 'ADMIN',
   SUPER_ADMIN = 'SUPER_ADMIN',
 }
@@ -33,7 +34,8 @@ export const SYSTEM_ROLES: RoleInfo[] = [
   {
     name: 'SUPER_ADMIN',
     displayName: 'Super Administrator',
-    description: 'Unrestricted system-wide access across all modules, configuration, and governance',
+    description:
+      'Unrestricted system-wide access across every state, module, financial control, administrator account, and role setting.',
     privileges: [
       AdminPrivilege.SUPER_ADMIN,
       AdminPrivilege.USER_MANAGEMENT,
@@ -46,7 +48,8 @@ export const SYSTEM_ROLES: RoleInfo[] = [
   {
     name: 'ADMIN',
     displayName: 'Administrator',
-    description: 'General administrative operations across the platform',
+    description:
+      'General platform administrator. Can manage orders, riders, subscriptions, states, zones, landmarks, drop-off partners, users, and notifications (can be scoped to one state).',
     privileges: [
       AdminPrivilege.USER_MANAGEMENT,
       AdminPrivilege.OPERATIONS,
@@ -57,21 +60,24 @@ export const SYSTEM_ROLES: RoleInfo[] = [
   {
     name: 'OPERATIONS_ADMIN',
     displayName: 'Operations Administrator',
-    description: 'Manages zones, landmarks, rider operating zones, drop-off partners, and order dispatches',
+    description:
+      'Day-to-day dispatch and network operations. Can view and manage orders, riders, subscriptions, states, zones, landmarks, drop-off partners, and pricing quotes.',
     privileges: [AdminPrivilege.OPERATIONS],
     isSystemRole: true,
   },
   {
     name: 'FINANCE_ADMIN',
     displayName: 'Finance Administrator',
-    description: 'Manages pricing matrix, rate calculations, user wallets, payouts, and financial audit logs',
+    description:
+      'Financial oversight. Can view and manage pricing matrix, user wallets, payout records, transactions, and revenue overview.',
     privileges: [AdminPrivilege.FINANCE],
     isSystemRole: true,
   },
   {
     name: 'SUPPORT_ADMIN',
     displayName: 'Support Administrator',
-    description: 'Manages customer and rider user accounts, order logs, disputes, and notification logs',
+    description:
+      'Customer and rider support. Can view and manage user accounts, order history, and send or review notifications.',
     privileges: [AdminPrivilege.USER_MANAGEMENT, AdminPrivilege.SUPPORT],
     isSystemRole: true,
   },
@@ -86,6 +92,13 @@ export const SYSTEM_ROLES: RoleInfo[] = [
     name: 'RIDER',
     displayName: 'Dispatch Rider',
     description: 'Courier account for accepting and completing package deliveries',
+    privileges: [],
+    isSystemRole: true,
+  },
+  {
+    name: 'DROP_OFF_PARTNER',
+    displayName: 'Drop-Off Partner',
+    description: 'Third-party drop-off partner account that receives and holds packages when recipients are unreachable',
     privileges: [],
     isSystemRole: true,
   },

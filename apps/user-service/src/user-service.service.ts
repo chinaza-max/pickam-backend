@@ -248,11 +248,15 @@ export class UserServiceService implements OnModuleInit {
       ? (process.env.JWT_ADMIN_EXPIRATION || '24h')
       : (process.env.JWT_EXPIRATION || '24h');
 
+    const roleInfo = this.listRoles().find((r) => r.name === user.role.toUpperCase());
+    const privileges = roleInfo?.privileges ?? [];
+
     return {
       user: {
         id: user.id,
         email: user.email,
         role: user.role,
+        privileges,
         isVerified: user.isVerified,
         assignedStateId: effectiveStateId,
         assignedState,
@@ -316,10 +320,14 @@ export class UserServiceService implements OnModuleInit {
           })
         : null;
 
+    const roleInfo = this.listRoles().find((r) => r.name === user.role.toUpperCase());
+    const privileges = roleInfo?.privileges ?? [];
+
     return {
       id: user.id,
       email: user.email,
       role: user.role,
+      privileges,
       isVerified: user.isVerified,
       status: user.status,
       assignedStateId: effectiveStateId,

@@ -2,6 +2,8 @@ import { Injectable, NotFoundException, BadRequestException } from '@nestjs/comm
 import { PrismaService } from 'libs/prisma';
 import { State as CountryState } from 'country-state-city';
 import axios from 'axios';
+import * as bcrypt from 'bcrypt';
+import { randomBytes } from 'crypto';
 import {
   CreateStateDto,
   CreateZoneDto,
@@ -998,11 +1000,53 @@ export class AdminServiceService {
     const landmark = await this.prisma.landmark.findUnique({ where: { id: dto.landmarkId } });
     if (!landmark) throw new NotFoundException('Landmark not found');
 
+    const normalizedEmail = dto.email ? dto.email.trim().toLowerCase() : null;
+    let userId: string | null = null;
+    let temporaryPassword: string | null = null;
+    let emailSent = false;
+
+    if (normalizedEmail) {
+      const existingUser = await this.prisma.user.findUnique({ where: { email: normalizedEmail } });
+      if (existingUser) {
+        throw new BadRequestException(`An account with email ${normalizedEmail} already exists.`);
+      }
+
+      temporaryPassword =
+        dto.password && dto.password.trim().length >= 6
+          ? dto.password.trim()
+          : `Pickam-${randomBytes(4).toString('hex')}`;
+
+      const hashedPassword = await bcrypt.hash(temporaryPassword, 10);
+      const nameParts = dto.name.trim().split(/\s+/);
+      const firstName = nameParts[0] || dto.name.trim();
+      const lastName = nameParts.slice(1).join(' ') || 'Partner';
+
+      const createdUser = await this.prisma.user.create({
+        data: {
+          email: normalizedEmail,
+          password: hashedPassword,
+          role: UserRole.DROP_OFF_PARTNER,
+          status: 'ACTIVE',
+          isVerified: true,
+          profile: {
+            create: {
+              firstName,
+              lastName,
+              phoneNumber: dto.phone.trim(),
+            },
+          },
+        },
+      });
+      userId = createdUser.id;
+    }
+
     const partner = await this.prisma.dropOffPartner.create({
       data: {
-        name: dto.name,
-        phone: dto.phone,
-        address: dto.address,
+        name: dto.name.trim(),
+        email: normalizedEmail,
+        userId,
+        phone: dto.phone.trim(),
+        address: dto.address.trim(),
         landmarkId: dto.landmarkId,
         notes: dto.notes || null,
         status: 'ACTIVE',
@@ -1010,7 +1054,79 @@ export class AdminServiceService {
       include: { landmark: { select: { id: true, name: true, zoneId: true } } },
     });
 
-    return partner;
+    // Send invitation email with login email & password
+    if (normalizedEmail && temporaryPassword) {
+      const notificationUrl = process.env.NOTIFICATION_SERVICE_URL || 'http://localhost:3004';
+      const subject = 'You have been invited as a Pickam Drop-Off Partner';
+      const message = [
+        `Hello ${partner.name},`,
+        '',
+        `You have been invited to join Pickam as an Emergency Drop-Off Partner at ${landmark.name}.`,
+        '',
+        'Your account login details:',
+        `Email: ${normalizedEmail}`,
+        `Password: ${temporaryPassword}`,
+        '',
+        `Location: ${partner.address}`,
+        '',
+        'Please sign in and keep your credentials secure.',
+        '— Pickam Team',
+      ].join('\n');
+
+      const html = `
+        <div style="font-family: Arial, sans-serif; max-width: 560px; margin: 0 auto; padding: 24px; border: 1px solid #e5e7eb; border-radius: 12px;">
+          <h2 style="color: #111827; margin-top: 0;">Welcome to Pickam Drop-Off Network</h2>
+          <p style="color: #374151; font-size: 14px; line-height: 1.6;">
+            Hello <strong>${partner.name}</strong>, you have been invited as an Emergency Drop-Off Partner assigned to <strong>${landmark.name}</strong>.
+          </p>
+          <div style="background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 8px; padding: 16px; margin: 16px 0;">
+            <p style="margin: 0 0 8px 0; font-size: 13px; color: #6b7280;">Your Login Credentials</p>
+            <p style="margin: 4px 0; font-size: 14px;"><strong>Email:</strong> ${normalizedEmail}</p>
+            <p style="margin: 4px 0; font-size: 14px;"><strong>Password:</strong> <code style="background: #eef2ff; padding: 2px 6px; border-radius: 4px;">${temporaryPassword}</code></p>
+          </div>
+          <p style="color: #374151; font-size: 13px;"><strong>Station Address:</strong> ${partner.address}</p>
+          <p style="color: #6b7280; font-size: 12px; margin-top: 20px;">Please keep your password safe and change it after your first login.</p>
+        </div>
+      `;
+
+      try {
+        await axios.post(`${notificationUrl}/notifications/email`, {
+          to: normalizedEmail,
+          subject,
+          message,
+          html,
+        });
+        emailSent = true;
+      } catch (err: any) {
+        console.warn('[AdminService] Failed to send drop-off partner invite email:', err?.message);
+      }
+
+      // Also create an in-app welcome notification (without storing plaintext password)
+      if (userId) {
+        axios
+          .post(`${notificationUrl}/notifications`, {
+            userId,
+            title: 'Welcome, Drop-Off Partner!',
+            message: `Your account for ${partner.name} at ${landmark.name} is active. Check your email (${normalizedEmail}) for your login details.`,
+            type: 'PARTNER_INVITE',
+          })
+          .catch(() => {});
+      }
+    }
+
+    return {
+      ...partner,
+      ...(normalizedEmail
+        ? {
+            invite: {
+              accountCreated: Boolean(userId),
+              email: normalizedEmail,
+              temporaryPassword,
+              emailSent,
+            },
+          }
+        : {}),
+    };
   }
 
   async listDropOffPartners(query: PaginationQueryDto & { landmarkId?: string; status?: string }) {
@@ -1051,6 +1167,7 @@ export class AdminServiceService {
       where: { id },
       data: {
         ...(dto.name !== undefined && { name: dto.name }),
+        ...(dto.email !== undefined && { email: dto.email ? dto.email.trim().toLowerCase() : null }),
         ...(dto.phone !== undefined && { phone: dto.phone }),
         ...(dto.address !== undefined && { address: dto.address }),
         ...(dto.status !== undefined && { status: dto.status.toUpperCase() }),

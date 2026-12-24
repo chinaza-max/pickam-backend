@@ -45,6 +45,7 @@ import {
   UpdateDropOffPreferenceDto,
   UpdateDropOffSettingsDto,
   UpdateOrderProofDto,
+  ConfirmThirdPartyDropOffDto,
   ValidateBankAccountDto,
   SaveBankAccountDto,
   WithdrawDto,
@@ -736,6 +737,19 @@ export class GatewayController {
   @ApiOperation({ summary: 'Rider starts arrival wait countdown when recipient is unreachable' })
   async startArrivalWait(@CurrentUser() user: any, @Param('id') orderId: string) {
     return this.forward('post', `/orders/${orderId}/start-wait`, null, null, user);
+  }
+
+  @ApiTags('Delivery Orders')
+  @Post('orders/:id/confirm-third-party-dropoff')
+  @UseGuards(AuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Confirm third-party drop-off with 4-digit code (completes order & releases rider payout)' })
+  async confirmThirdPartyDropOff(
+    @CurrentUser() user: any,
+    @Param('id') orderId: string,
+    @Body() dto: ConfirmThirdPartyDropOffDto,
+  ) {
+    return this.forward('post', `/orders/${orderId}/confirm-third-party-dropoff`, dto, null, user);
   }
 
   @ApiTags('Delivery Orders')

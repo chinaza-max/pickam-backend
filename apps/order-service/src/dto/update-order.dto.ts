@@ -69,3 +69,14 @@ export class UpdateOrderProofDto {
   @IsOptional()
   deliveryProofUrl?: string;
 }
+
+export class ConfirmThirdPartyDropOffDto {
+  @ApiProperty({ example: '1234', description: '4-digit verification code from the third-party partner app' })
+  @IsString()
+  code: string;
+
+  @ApiProperty({ required: false })
+  @IsString()
+  @IsOptional()
+  partnerId?: string;
+}

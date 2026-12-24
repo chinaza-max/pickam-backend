@@ -1,5 +1,5 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsString, IsNotEmpty, IsNumber, IsEnum, IsOptional, Min, Max, IsBoolean, ValidateIf } from 'class-validator';
+import { IsString, IsNotEmpty, IsNumber, IsEnum, IsOptional, Min, Max, IsBoolean, IsEmail, ValidateIf } from 'class-validator';
 import { Type } from 'class-transformer';
 
 export class CreateStateDto {
@@ -105,6 +105,16 @@ export class CreateDropOffPartnerDto {
   @IsNotEmpty()
   name: string;
 
+  @ApiProperty({ example: 'partner@pickam.ng', required: false })
+  @IsEmail()
+  @IsOptional()
+  email?: string;
+
+  @ApiProperty({ example: 'TempPass123!', required: false })
+  @IsString()
+  @IsOptional()
+  password?: string;
+
   @ApiProperty({ example: '+2348011223344' })
   @IsString()
   @IsNotEmpty()
@@ -131,6 +141,11 @@ export class UpdateDropOffPartnerDto {
   @IsString()
   @IsOptional()
   name?: string;
+
+  @ApiProperty({ example: 'partner@pickam.ng', required: false })
+  @IsEmail()
+  @IsOptional()
+  email?: string;
 
   @ApiProperty({ example: '+2348011223344', required: false })
   @IsString()

@@ -259,6 +259,8 @@ model Landmark {
 model DropOffPartner {
   id          String   @id @default(uuid())
   name        String
+  email       String?
+  userId      String?
   phone       String
   address     String
   landmarkId  String

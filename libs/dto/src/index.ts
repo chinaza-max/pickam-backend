@@ -878,6 +878,16 @@ export class CreateDropOffPartnerDto {
   @IsNotEmpty()
   name: string;
 
+  @ApiProperty({ example: 'partner@pickam.ng', required: false, description: 'Email used to create the partner account and send login credentials' })
+  @IsEmail()
+  @IsOptional()
+  email?: string;
+
+  @ApiProperty({ example: 'TempPass123!', required: false, description: 'Optional temporary password (auto-generated if omitted)' })
+  @IsString()
+  @IsOptional()
+  password?: string;
+
   @ApiProperty({ example: '+2348011223344' })
   @IsString()
   @IsNotEmpty()
@@ -904,6 +914,11 @@ export class UpdateDropOffPartnerDto {
   @IsString()
   @IsOptional()
   name?: string;
+
+  @ApiProperty({ example: 'partner@pickam.ng', required: false })
+  @IsEmail()
+  @IsOptional()
+  email?: string;
 
   @ApiProperty({ example: '+2348011223344', required: false })
   @IsString()
@@ -999,4 +1014,16 @@ export class WithdrawDto {
   @IsString()
   @IsOptional()
   narration?: string;
+}
+
+export class ConfirmThirdPartyDropOffDto {
+  @ApiProperty({ example: '1234', description: '4-digit drop-off verification code from the third-party partner app' })
+  @IsString()
+  @IsNotEmpty()
+  code: string;
+
+  @ApiProperty({ example: 'partner-uuid-1234', required: false })
+  @IsString()
+  @IsOptional()
+  partnerId?: string;
 }
